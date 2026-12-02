@@ -7,6 +7,10 @@ import { RainThunderEffect } from "@/components/RainThunderEffect";
 export const metadata: Metadata = {
   title: "BuyMeCart — Sweets, Pickles, Gifts & Toys",
   description: "Single-brand unified e-commerce platform for Sweets & Snacks, Homemade Pickles, Gifts, and Toys.",
+  icons: {
+    icon: "/buymecart-icon.jpg",
+    apple: "/buymecart-icon.jpg",
+  },
 };
 
 export default function RootLayout({
