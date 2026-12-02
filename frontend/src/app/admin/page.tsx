@@ -473,12 +473,22 @@ export default function AdminPage() {
                   type="month"
                   value={auditMonth}
                   onChange={(e) => setAuditMonth(e.target.value)}
-                  className="mt-2 w-full rounded-lg bg-white text-slate-900 px-2 py-1 text-[11px] font-bold text-white"
+                  className="mt-2 w-full rounded-lg bg-white px-2 py-1 text-[11px] font-bold text-slate-900"
                 />
                 <button onClick={handleMonthlyCAExport} className="mt-2 w-full rounded-xl bg-orange-500 py-1.5 text-[11px] font-bold text-white shadow hover:bg-orange-600">
                   Export CA Excel →
                 </button>
               </div>
+            )}
+
+            {!sidebarCollapsed && (
+              <a
+                href="mailto:info@buymecart.in"
+                className="block rounded-2xl border border-white/15 bg-white/10 px-3 py-2 text-[11px] text-blue-100 hover:bg-white/20"
+              >
+                <div className="font-bold text-orange-300">Help &amp; Support</div>
+                <div>info@buymecart.in</div>
+              </a>
             )}
 
             <div className={`flex items-center ${sidebarCollapsed ? "justify-center" : "justify-between"} rounded-2xl bg-white/10 px-3 py-2.5`}>

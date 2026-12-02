@@ -429,6 +429,16 @@ export default function DistributorPage() {
               </div>
             )}
 
+            {!sidebarCollapsed && (
+              <a
+                href="mailto:info@buymecart.in"
+                className="block rounded-2xl border border-white/15 bg-white/10 px-3 py-2 text-[11px] text-blue-100 hover:bg-white/20"
+              >
+                <div className="font-bold text-orange-300">Help &amp; Support</div>
+                <div>info@buymecart.in</div>
+              </a>
+            )}
+
             <div className={`flex items-center ${sidebarCollapsed ? "justify-center" : "justify-between"} rounded-2xl bg-white/10 px-3 py-2.5`}>
               {!sidebarCollapsed && (
                 <div className="min-w-0">

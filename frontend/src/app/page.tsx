@@ -515,7 +515,9 @@ function StorefrontContent() {
           <Headphones className="h-7 w-7 text-amber-300" />
           <div>
             <div className="text-xs font-extrabold text-white">Friendly Support</div>
-            <div className="text-[11px] text-blue-200">Always here to help</div>
+            <a href="mailto:info@buymecart.in" className="text-[11px] text-orange-300 hover:underline">
+              info@buymecart.in
+            </a>
           </div>
         </div>
       </section>
@@ -539,9 +541,14 @@ function StorefrontContent() {
             <div><Link href="/?cat=toys" className="text-slate-300 hover:text-white">Kids &amp; Toys</Link></div>
           </div>
           <div className="space-y-1.5 text-xs">
-            <div className="font-bold text-orange-400 uppercase">Account</div>
+            <div className="font-bold text-orange-400 uppercase">Account &amp; Help</div>
             <div><Link href="/auth" className="text-slate-300 hover:text-white">Customer Login</Link></div>
             <div><Link href="/orders" className="text-slate-300 hover:text-white">Order History</Link></div>
+            <div>
+              <a href="mailto:info@buymecart.in" className="text-orange-300 hover:underline">
+                Support: info@buymecart.in
+              </a>
+            </div>
           </div>
           <div className="space-y-2 text-xs">
             <div className="font-bold text-orange-400 uppercase">Stay Updated</div>
