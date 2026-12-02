@@ -1,0 +1,18 @@
+# Dependencies & Virtualenvs
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+
+# Build & Cache
+.next/
+out/
+android/.gradle/
+android/app/build/
+android/build/
+ios/App/Pods/
+
+# Local Databases & Secrets
+*.db
+.env
+.env.*
