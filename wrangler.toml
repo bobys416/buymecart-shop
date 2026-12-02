@@ -1,2 +1,7 @@
-name = "buymecart"
-pages_build_output_dir = "frontend/out"
+name = "buymecart-shop"
+compatibility_date = "2026-12-03"
+
+[assets]
+directory = "./frontend/out"
+html_handling = "auto-trailing-slash"
+not_found_handling = "404-page"
