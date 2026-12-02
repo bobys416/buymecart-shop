@@ -1,6 +1,9 @@
 name = "buymecart-shop"
 compatibility_date = "2026-12-03"
 
+[build]
+command = "cd frontend && npm install && npm run build"
+
 [assets]
 directory = "./frontend/out"
 html_handling = "auto-trailing-slash"
