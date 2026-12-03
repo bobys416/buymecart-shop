@@ -23,7 +23,7 @@ export function StorefrontShell({ children }: { children: React.ReactNode }) {
 
       {/* Floating WhatsApp Support CTA */}
       <a
-        href="https://wa.me/919999900001?text=Hi%20BuyMeCart%20Support%2C%20I%20need%20help%20with%20an%20order."
+        href="https://wa.me/918953241907?text=Hi%20BuyMeCart%20Support%2C%20I%20need%20help%20with%20an%20order."
         target="_blank"
         rel="noopener noreferrer"
         aria-label="Chat on WhatsApp"

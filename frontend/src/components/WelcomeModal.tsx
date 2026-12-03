@@ -57,7 +57,7 @@ export function WelcomeModal() {
             Copy WELCOME50
           </button>
           <a
-            href="https://wa.me/919999900001?text=Hi%20BuyMeCart%2C%20I%20would%20like%20to%20join%20the%20WhatsApp%20Community!"
+            href="https://wa.me/918953241907?text=Hi%20BuyMeCart%2C%20I%20would%20like%20to%20join%20the%20WhatsApp%20Community!"
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => setOpen(false)}

@@ -73,7 +73,7 @@ const POLICY_COPY: Record<string, { title: string; body: string }> = {
   },
   contact: {
     title: "Contact & Support",
-    body: "Email: info@buymecart.in | WhatsApp Support: +91 99999 00001 (Mon–Sat, 9 AM – 8 PM IST) | Dispatch Hub: Sector 14, Gurugram, Haryana.",
+    body: "Email: info@buymecart.in | WhatsApp / Call: +91 8953241907 (Mon–Sat, 9 AM – 8 PM IST) | Dispatch Hub: Sector 14, Gurugram, Haryana.",
   },
   refund: {
     title: "Refund & Replacement Policy",
@@ -648,6 +648,9 @@ function StorefrontContent() {
             <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Support &amp; Compliance</div>
             <a href="mailto:info@buymecart.in" className="block font-bold text-orange-300 hover:underline">
               info@buymecart.in
+            </a>
+            <a href="tel:+918953241907" className="block font-bold text-emerald-300 hover:underline">
+              +91 89532 41907 (WhatsApp &amp; Call)
             </a>
             <div className="text-blue-200/75">FSSAI Lic: 10824005001289</div>
             <div className="text-blue-200/75">GSTIN: 06AABCB9182K1Z4</div>

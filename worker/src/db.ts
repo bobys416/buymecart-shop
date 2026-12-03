@@ -189,7 +189,7 @@ async function runInitAndSeed(db: D1Database): Promise<void> {
     return Number(res.meta.last_row_id);
   };
 
-  const adminId = await insertUser("BuyMeCart Admin", "admin@buymecart.com", "9999900001", adminHash, "admin", "BuyMeCart HQ");
+  const adminId = await insertUser("BuyMeCart Admin", "admin@buymecart.com", "8953241907", adminHash, "admin", "BuyMeCart HQ");
   const customerId = await insertUser("Aarav Sharma", "customer@buymecart.com", "9876543210", custHash, "customer", null);
   const distMadanlal = await insertUser("Madanlal Partner", "sweets@partner.buymecart.com", "9811100011", partnerHash, "distributor", "Madanlal Sweets");
   const distChawla = await insertUser("Chawla Partner", "pickles@partner.buymecart.com", "9811100022", partnerHash, "distributor", "Chawla Pickles");
