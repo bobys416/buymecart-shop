@@ -7,6 +7,8 @@ export interface Env {
   BUYMECART_JWT_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   MICROSOFT_CLIENT_ID?: string;
+  RESEND_API_KEY?: string;
+  FAST2SMS_API_KEY?: string;
 }
 
 type DbUser = {
@@ -112,6 +114,86 @@ async function verifyCaptcha(token: string | undefined, answer: string | undefin
   return payload.captcha_answer === answer.trim().toUpperCase();
 }
 
+async function deliverOtp(
+  env: Env,
+  opts: { email?: string | null; phone?: string | null; name?: string | null; code: string; purpose: "registration" | "password reset" }
+): Promise<{ email_sent: boolean; sms_sent: boolean; detail: string }> {
+  const { results } = await env.DB.prepare(
+    "SELECT key, value FROM app_settings WHERE key IN ('pg_resend_api_key', 'pg_from_email', 'pg_fast2sms_key', 'smtp_pass', 'smtp_user')"
+  ).all<{ key: string; value: string }>();
+  const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
+
+  const resendKey = (cfg.pg_resend_api_key || env.RESEND_API_KEY || (cfg.smtp_pass?.startsWith("re_") ? cfg.smtp_pass : "") || "").trim();
+  const fromEmail = (cfg.pg_from_email || cfg.smtp_user || "BuyMeCart <onboarding@resend.dev>").trim();
+  const smsKey = (cfg.pg_fast2sms_key || env.FAST2SMS_API_KEY || "").trim();
+
+  let email_sent = false;
+  let sms_sent = false;
+  const errors: string[] = [];
+
+  if (resendKey && opts.email) {
+    try {
+      const r = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [opts.email],
+          subject: `BuyMeCart OTP: ${opts.code} (Valid for 3 minutes)`,
+          html: `<div style="font-family:sans-serif;padding:16px"><h2>BuyMeCart Security OTP</h2><p>Hi ${opts.name || "Customer"},</p><p>Your 6-digit OTP for <strong>${opts.purpose}</strong> is:</p><div style="font-size:28px;font-weight:800;letter-spacing:4px;color:#ea580c;margin:12px 0">${opts.code}</div><p>This OTP is valid for <strong>3 minutes</strong>. Do not share it with anyone.</p></div>`,
+        }),
+      });
+      if (r.ok) email_sent = true;
+      else errors.push(`Email API (${r.status})`);
+    } catch {
+      errors.push("Email network error");
+    }
+  }
+
+  const cleanPhone = (opts.phone || "").replace(/\D/g, "").slice(-10);
+  if (smsKey && /^\d{10}$/.test(cleanPhone)) {
+    try {
+      const s = await fetch("https://www.fast2sms.com/dev/bulkV2", {
+        method: "POST",
+        headers: {
+          authorization: smsKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          route: "q",
+          message: `Your BuyMeCart OTP for ${opts.purpose} is ${opts.code}. Valid for 3 minutes.`,
+          language: "english",
+          numbers: cleanPhone,
+        }),
+      });
+      if (s.ok) sms_sent = true;
+      else errors.push(`SMS API (${s.status})`);
+    } catch {
+      errors.push("SMS network error");
+    }
+  }
+
+  if (!email_sent && !sms_sent) {
+    return {
+      email_sent,
+      sms_sent,
+      detail: errors.length
+        ? `OTP delivery failed (${errors.join(", ")}). Check API keys in Admin Settings.`
+        : "Email/SMS OTP provider not configured yet. Add Resend API Key (Email) or Fast2SMS Key (SMS) in Admin → Email & Gateway Setup.",
+    };
+  }
+
+  const channels = [email_sent ? "Email" : "", sms_sent ? "SMS" : ""].filter(Boolean).join(" & ");
+  return {
+    email_sent,
+    sms_sent,
+    detail: `6-digit OTP sent via ${channels}. Valid for 3 minutes.`,
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -213,8 +295,16 @@ export default {
           )
           .run();
         const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+        const delivery = await deliverOtp(env, {
+          email,
+          phone: body.phone || null,
+          name: body.name.trim(),
+          code,
+          purpose: "registration",
+        });
         return json({
-          message: "Registered! Enter the 6-digit OTP sent to your email/phone (valid for 3 minutes).",
+          message: delivery.detail,
+          otp_sent: delivery.email_sent || delivery.sms_sent,
           expires_in: 180,
           user: user ? userDto(user) : null,
         });
@@ -316,12 +406,22 @@ export default {
 
       if (path === "/api/auth/resend-otp" && method === "POST") {
         const body = await parseJson<{ email: string }>(request);
-        const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<{ id: number }>();
+        const ident = body.email.trim().toLowerCase();
+        const user = await env.DB.prepare("SELECT id, email, phone, name FROM users WHERE email = ? OR phone = ?")
+          .bind(ident, ident)
+          .first<{ id: number; email: string; phone: string | null; name: string }>();
         if (!user) return err("Account not found", 404);
         const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
         const expiresAt = Math.floor(Date.now() / 1000) + 180;
         await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(`${code}:${expiresAt}`, user.id).run();
-        return json({ message: "New OTP sent. Valid for 3 minutes.", expires_in: 180 });
+        const delivery = await deliverOtp(env, {
+          email: user.email,
+          phone: user.phone,
+          name: user.name,
+          code,
+          purpose: "registration",
+        });
+        return json({ message: delivery.detail, otp_sent: delivery.email_sent || delivery.sms_sent, expires_in: 180 });
       }
 
       if (path === "/api/auth/forgot-password" && method === "POST") {
@@ -334,14 +434,28 @@ export default {
           return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
         }
         const idClean = (body.identifier || "").trim().toLowerCase();
-        const user = await env.DB.prepare("SELECT id FROM users WHERE email = ? OR phone = ?").bind(idClean, idClean).first<{ id: number }>();
+        const user = await env.DB.prepare("SELECT id, email, phone, name FROM users WHERE email = ? OR phone = ?")
+          .bind(idClean, idClean)
+          .first<{ id: number; email: string; phone: string | null; name: string }>();
+        let deliveryMsg = "If an account matches, a 6-digit reset OTP has been sent (valid for 3 minutes).";
+        let otpSent = false;
         if (user) {
           const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
           const expiresAt = Math.floor(Date.now() / 1000) + 180;
           await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(`${code}:${expiresAt}`, user.id).run();
+          const delivery = await deliverOtp(env, {
+            email: user.email,
+            phone: user.phone,
+            name: user.name,
+            code,
+            purpose: "password reset",
+          });
+          deliveryMsg = delivery.detail;
+          otpSent = delivery.email_sent || delivery.sms_sent;
         }
         return json({
-          message: "If an account matches, a 6-digit reset OTP has been sent (valid for 3 minutes).",
+          message: deliveryMsg,
+          otp_sent: otpSent,
           expires_in: 180,
         });
       }

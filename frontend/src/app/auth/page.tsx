@@ -499,20 +499,32 @@ export default function AuthPage() {
                 <UserCheck className="h-4 w-4" />
                 {loading ? "Verifying..." : "Verify & Continue"}
               </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await apiFetch<{ message: string; expires_in: number }>("/api/auth/resend-otp", {
-                    method: "POST",
-                    body: JSON.stringify({ email }),
-                  });
-                  setOtpSeconds(res.expires_in || 180);
-                  setInfoMsg(res.message);
-                }}
-                className="w-full rounded-xl border border-white/20 bg-white/10 py-2 text-xs font-bold text-blue-100"
-              >
-                Resend OTP (3-min window)
-              </button>
+              {otpSeconds === 0 ? (
+                <div className="rounded-xl border border-orange-400/35 bg-orange-500/15 p-3 text-center space-y-2">
+                  <div className="text-xs font-bold text-orange-200">
+                    OTP expired (3 minutes complete). Do you want to resend a new OTP?
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      const res = await apiFetch<{ message: string; expires_in: number }>("/api/auth/resend-otp", {
+                        method: "POST",
+                        body: JSON.stringify({ email }),
+                      });
+                      setOtpSeconds(res.expires_in || 180);
+                      setInfoMsg(res.message);
+                    }}
+                    className="w-full rounded-xl bg-orange-500 py-2 text-xs font-extrabold text-white shadow hover:bg-orange-600"
+                  >
+                    Yes, Resend OTP
+                  </button>
+                </div>
+              ) : (
+                <div className="text-center text-[11px] text-blue-200/80">
+                  Resend option will appear after 3 minutes ({fmtTimer(otpSeconds)} remaining).
+                </div>
+              )}
             </form>
           )}
 
@@ -578,6 +590,32 @@ export default function AuthPage() {
               >
                 {loading ? "Resetting..." : "Reset Password & Login"}
               </button>
+              {otpSeconds === 0 ? (
+                <div className="rounded-xl border border-orange-400/35 bg-orange-500/15 p-3 text-center space-y-2">
+                  <div className="text-xs font-bold text-orange-200">
+                    OTP expired (3 minutes complete). Do you want to resend a new OTP?
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      const res = await apiFetch<{ message: string; expires_in: number }>("/api/auth/resend-otp", {
+                        method: "POST",
+                        body: JSON.stringify({ email: resetIdentifier }),
+                      });
+                      setOtpSeconds(res.expires_in || 180);
+                      setInfoMsg(res.message);
+                    }}
+                    className="w-full rounded-xl bg-orange-500 py-2 text-xs font-extrabold text-white shadow hover:bg-orange-600"
+                  >
+                    Yes, Resend OTP
+                  </button>
+                </div>
+              ) : (
+                <div className="text-center text-[11px] text-blue-200/80">
+                  Resend option will appear after 3 minutes ({fmtTimer(otpSeconds)} remaining).
+                </div>
+              )}
             </form>
           )}
         </div>

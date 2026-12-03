@@ -1169,11 +1169,12 @@ export default function AdminPage() {
                 className="grid gap-4 md:grid-cols-2"
               >
                 <div className="space-y-3 rounded-2xl border border-white/15 bg-white/10 p-4">
-                  <div className="text-xs font-extrabold text-orange-300 uppercase">Email (SMTP) Setup</div>
-                  <input value={settingsForm.smtp_host} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_host: e.target.value })} placeholder="SMTP Host (e.g. smtp.gmail.com)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
-                  <input value={settingsForm.smtp_port} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_port: e.target.value })} placeholder="SMTP Port (465)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
-                  <input value={settingsForm.smtp_user} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_user: e.target.value })} placeholder="SMTP Email User" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
-                  <input type="password" value={settingsForm.smtp_pass} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_pass: e.target.value })} placeholder="SMTP App Password" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <div className="text-xs font-extrabold text-orange-300 uppercase">Email &amp; SMS OTP Delivery</div>
+                  <input value={settingsForm.pg_resend_api_key || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_resend_api_key: e.target.value })} placeholder="Resend API Key (re_...) for Email OTP" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_from_email || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_from_email: e.target.value })} placeholder="Sender Email (e.g. BuyMeCart <onboarding@resend.dev>)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_fast2sms_key || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_fast2sms_key: e.target.value })} placeholder="Fast2SMS API Key for Mobile SMS OTP" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.smtp_host || ""} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_host: e.target.value })} placeholder="SMTP Host (optional reference)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.smtp_user || ""} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_user: e.target.value })} placeholder="SMTP Email User" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                 </div>
                 <div className="space-y-3 rounded-2xl border border-white/15 bg-white/10 p-4">
                   <div className="text-xs font-extrabold text-orange-300 uppercase">Payment Gateway Setup</div>
