@@ -1171,8 +1171,15 @@ export default function AdminPage() {
                     <option value="TEST">TEST Mode</option>
                     <option value="LIVE">LIVE Mode</option>
                   </select>
-                  <input value={settingsForm.pg_upi_vpa} onChange={(e) => setSettingsForm({ ...settingsForm, pg_upi_vpa: e.target.value })} placeholder="Merchant UPI VPA" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
-                  <input value={settingsForm.pg_key_id} onChange={(e) => setSettingsForm({ ...settingsForm, pg_key_id: e.target.value })} placeholder="Gateway Key ID" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_upi_vpa || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_upi_vpa: e.target.value })} placeholder="Merchant UPI VPA" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_key_id || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_key_id: e.target.value })} placeholder="Gateway Key ID" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_bank_name || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_bank_name: e.target.value })} placeholder="Bank Name (e.g. HDFC Bank)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_account_name || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_account_name: e.target.value })} placeholder="Account Holder Name" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input value={settingsForm.pg_account_no || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_account_no: e.target.value })} placeholder="Bank Account No." className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                    <input value={settingsForm.pg_ifsc || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_ifsc: e.target.value })} placeholder="IFSC Code" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  </div>
+                  <input value={settingsForm.pg_gateway_url || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_gateway_url: e.target.value })} placeholder="Bank Payment Portal URL (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                 </div>
                 <div className="md:col-span-2">
                   <button className="rounded-xl bg-gradient-to-r from-orange-500 to-amber-600 px-6 py-2.5 text-xs font-extrabold text-white shadow-lg">

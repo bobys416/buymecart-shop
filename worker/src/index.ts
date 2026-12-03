@@ -205,6 +205,77 @@ export default {
         return json({ user: userDto(user) });
       }
 
+      if (path === "/api/auth/me" && method === "DELETE") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        if (user.role === "admin") return err("Admin account cannot be self-deleted", 403);
+        const anonymizedEmail = `deleted_${user.id}_${Date.now()}@deleted.buymecart.local`;
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM user_addresses WHERE user_id = ?").bind(user.id),
+          env.DB.prepare(
+            "UPDATE users SET is_active = 0, name = 'Deleted User', phone = NULL, email = ? WHERE id = ?"
+          ).bind(anonymizedEmail, user.id),
+        ]);
+        return json({ deleted: true, user_id: user.id });
+      }
+
+      if (path === "/api/delivery/check" && method === "GET") {
+        const pin = (url.searchParams.get("pincode") || "").trim();
+        if (!/^\d{6}$/.test(pin)) {
+          return json({ serviceable: false, pincode: pin, message: "Enter a valid 6-digit Indian pincode" });
+        }
+        return json({
+          serviceable: true,
+          pincode: pin,
+          delivery_eta: "1-Day Delivery Available",
+          cod_available: true,
+        });
+      }
+
+      if (path === "/api/addresses" && method === "GET") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const { results } = await env.DB.prepare(
+          "SELECT id, label, full_address, pincode, is_default, created_at FROM user_addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC"
+        )
+          .bind(user.id)
+          .all();
+        return json(results);
+      }
+
+      if (path === "/api/addresses" && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const body = await parseJson<{ label?: string; full_address: string; pincode: string; is_default?: boolean }>(request);
+        if (!body.full_address?.trim() || !/^\d{6}$/.test((body.pincode || "").trim())) {
+          return err("Valid full address and 6-digit pincode are required", 400);
+        }
+        if (body.is_default) {
+          await env.DB.prepare("UPDATE user_addresses SET is_default = 0 WHERE user_id = ?").bind(user.id).run();
+        }
+        const res = await env.DB.prepare(
+          "INSERT INTO user_addresses (user_id, label, full_address, pincode, is_default) VALUES (?, ?, ?, ?, ?)"
+        )
+          .bind(user.id, (body.label || "Home").trim(), body.full_address.trim(), body.pincode.trim(), body.is_default ? 1 : 0)
+          .run();
+        return json({
+          id: res.meta.last_row_id,
+          label: (body.label || "Home").trim(),
+          full_address: body.full_address.trim(),
+          pincode: body.pincode.trim(),
+          is_default: Boolean(body.is_default),
+        });
+      }
+
+      const addrDelMatch = path.match(/^\/api\/addresses\/(\d+)$/);
+      if (addrDelMatch && method === "DELETE") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const addrId = Number(addrDelMatch[1]);
+        await env.DB.prepare("DELETE FROM user_addresses WHERE id = ? AND user_id = ?").bind(addrId, user.id).run();
+        return json({ deleted: true, id: addrId });
+      }
+
       // ─── Public Storefront ───────────────────────────────────────────
       if (path === "/api/storefront/categories" && method === "GET") {
         const { results } = await env.DB.prepare("SELECT slug, name, description FROM categories").all();

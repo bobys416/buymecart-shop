@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Clock, History, Package, ShieldAlert, XCircle } from "lucide-react";
+import { Clock, History, Package, ShieldAlert, Trash2, UserCheck, XCircle } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
+import { SavedAddressSelector } from "@/components/SavedAddressSelector";
 
 interface OrderRecord {
   id: number;
@@ -26,10 +27,11 @@ interface OrderRecord {
 }
 
 export default function OrdersPage() {
-  const { user, token, authReady } = useApp();
+  const { user, token, authReady, logout } = useApp();
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+  const [profileAddr, setProfileAddr] = useState("");
 
   const loadOrders = () => {
     if (!token) return;
@@ -119,6 +121,35 @@ export default function OrdersPage() {
           {msg}
         </div>
       )}
+
+      {/* Customer Profile, Unique ID, Saved Addresses & Safe Account Deletion */}
+      <section className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 p-5 text-white shadow-lg backdrop-blur-xl space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3">
+          <div className="flex items-center gap-2.5">
+            <UserCheck className="h-5 w-5 text-orange-400" />
+            <div>
+              <h2 className="text-sm font-extrabold text-white">
+                {user.name} <span className="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-orange-300">ID #{user.id}</span>
+              </h2>
+              <p className="text-[11px] text-blue-200">{user.email} · Role: {user.role}</p>
+            </div>
+          </div>
+          {user.role !== "admin" && (
+            <button
+              onClick={async () => {
+                if (!token) return;
+                if (!window.confirm("Delete your account? Only your account will be deactivated; no other customer or distributor data is affected.")) return;
+                await apiFetch("/api/auth/me", { method: "DELETE" }, token);
+                logout();
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/20 px-3 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/35"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Delete My Account
+            </button>
+          )}
+        </div>
+        <SavedAddressSelector value={profileAddr} onChange={setProfileAddr} />
+      </section>
 
       {orders.length === 0 ? (
         <div className="rounded-3xl border border-orange-300/25 bg-[#10254b]/80 p-10 text-center text-sm text-blue-200 backdrop-blur-xl">

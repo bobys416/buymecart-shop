@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Building2, CheckCircle2, CreditCard, Lock, QrCode, ShieldCheck, Smartphone, Truck } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
+import { SavedAddressSelector } from "@/components/SavedAddressSelector";
 
 interface GatewayInfo {
   provider: string;
@@ -238,13 +239,7 @@ export default function PaymentGatewayPage() {
             )}
 
             <div className="space-y-2">
-              <label className="block text-xs font-bold text-blue-100">Delivery Address</label>
-              <input
-                required
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                className="w-full rounded-xl bg-white px-3 py-2.5 text-xs text-slate-900 outline-none"
-              />
+              <SavedAddressSelector value={address} onChange={setAddress} />
               <input
                 value={giftNote}
                 onChange={(e) => setGiftNote(e.target.value)}

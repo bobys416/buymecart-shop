@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CheckCircle2, CreditCard, Minus, Plus, ShoppingBag, Truck, X } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
+import { SavedAddressSelector } from "@/components/SavedAddressSelector";
 
 export function CartDrawer() {
   const { cart, cartOpen, setCartOpen, updateQty, clearCart, cartTotal, user, token } = useApp();
@@ -131,20 +132,13 @@ export function CartDrawer() {
         {/* Instant Summary & Checkout (Always Visible Without Scrolling) */}
         {cart.length > 0 && !orderSuccess && (
           <div className="border-t border-white/15 pt-3 space-y-2.5">
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
-                placeholder="Delivery address"
-              />
-              <input
-                value={giftNote}
-                onChange={(e) => setGiftNote(e.target.value)}
-                className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
-                placeholder="Gift note (optional)"
-              />
-            </div>
+            <SavedAddressSelector value={address} onChange={setAddress} compact />
+            <input
+              value={giftNote}
+              onChange={(e) => setGiftNote(e.target.value)}
+              className="w-full rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
+              placeholder="Gift note (optional)"
+            />
 
             <div className="grid grid-cols-2 gap-2">
               <button
