@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, CreditCard, Minus, Plus, ShoppingBag, Truck, X } from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { apiFetch, mediaUrl } from "@/lib/api";
+import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 
 export function CartDrawer() {
   const { cart, cartOpen, setCartOpen, updateQty, clearCart, cartTotal, user, token } = useApp();
@@ -16,6 +16,9 @@ export function CartDrawer() {
   const [orderSuccess, setOrderSuccess] = useState<{ order_id: number; payment_status: string } | null>(null);
 
   if (!cartOpen) return null;
+
+  const deliveryFee = cartTotal >= 499 || cartTotal === 0 ? 0 : 49;
+  const grandTotal = cartTotal + deliveryFee;
 
   const handleCheckout = async () => {
     if (!token || !user) return;
@@ -45,30 +48,32 @@ export function CartDrawer() {
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex justify-end bg-slate-950/40 backdrop-blur-sm">
-      <div className="flex h-full w-full max-w-md flex-col border-l border-white/70 bg-white/85 p-5 shadow-2xl backdrop-blur-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
+    <div className="fixed inset-0 z-[60] flex justify-end bg-slate-950/60 backdrop-blur-sm">
+      <div className="flex h-full w-full max-w-md flex-col border-l border-orange-400/25 bg-[#0b1b36] p-4 text-white shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-white/15 pb-3">
           <div className="flex items-center gap-2">
-            <ShoppingBag className="h-5 w-5 text-orange-500" />
-            <h2 className="text-lg font-extrabold text-slate-900">BuyMeCart Cart</h2>
+            <ShoppingBag className="h-5 w-5 text-orange-400" />
+            <h2 className="text-base font-extrabold text-white">Your Cart</h2>
           </div>
           <button
             onClick={() => {
               setCartOpen(false);
               setOrderSuccess(null);
             }}
-            className="rounded-full bg-slate-100 p-1.5 text-slate-600 hover:bg-slate-200"
+            className="rounded-full bg-white/10 p-1.5 text-blue-100 hover:bg-white/20"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto py-4 space-y-3">
+        {/* Items List (Compact — no dead space) */}
+        <div className="flex-1 overflow-y-auto py-3 space-y-2">
           {orderSuccess ? (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/90 p-5 text-center space-y-3">
-              <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
-              <h3 className="text-lg font-extrabold text-emerald-950">Order Confirmed!</h3>
-              <p className="text-sm text-emerald-800">
+            <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/15 p-5 text-center space-y-3">
+              <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" />
+              <h3 className="text-lg font-extrabold text-white">Order Confirmed!</h3>
+              <p className="text-xs text-emerald-200">
                 Order <strong>#{orderSuccess.order_id}</strong> placed ({orderSuccess.payment_status}).
               </p>
               <Link
@@ -77,38 +82,44 @@ export function CartDrawer() {
                   setCartOpen(false);
                   setOrderSuccess(null);
                 }}
-                className="inline-block rounded-xl bg-blue-900 px-4 py-2 text-xs font-bold text-white shadow"
+                className="inline-block rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-white shadow"
               >
                 View Order History
               </Link>
             </div>
           ) : cart.length === 0 ? (
-            <div className="py-16 text-center text-sm text-slate-500">
-              Aapka BuyMeCart cart abhi khali hai. Categories se items add karein!
+            <div className="py-12 text-center space-y-2">
+              <ShoppingBag className="mx-auto h-10 w-10 text-blue-200/40" />
+              <div className="text-sm font-bold text-white">Your cart is empty</div>
+              <p className="text-xs text-blue-200/75">Add fresh sweets, pickles, or curated gifts to get started.</p>
             </div>
           ) : (
             cart.map(({ product, quantity }) => (
               <div
                 key={product.id}
-                className="flex items-center gap-3 rounded-2xl border border-white/80 bg-white/90 p-3 shadow-sm"
+                className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/10 p-2.5"
               >
-                <img
-                  src={mediaUrl(product.display_image_url)}
-                  alt={product.name}
-                  className="h-16 w-16 rounded-xl object-cover ring-1 ring-slate-200"
-                />
+                {isVideoMedia(product.display_image_url) ? (
+                  <video src={mediaUrl(product.display_image_url)} muted loop playsInline className="h-12 w-12 rounded-xl object-cover" />
+                ) : (
+                  <img
+                    src={mediaUrl(product.display_image_url)}
+                    alt={product.name}
+                    className="h-12 w-12 rounded-xl object-cover bg-white/10"
+                  />
+                )}
                 <div className="flex-1 min-w-0">
-                  <div className="truncate text-sm font-bold text-slate-900">{product.name}</div>
-                  <div className="text-xs text-slate-500">
-                    {product.unit_label} · ₹{product.selling_price}
+                  <div className="truncate text-xs font-bold text-white">{product.name}</div>
+                  <div className="text-[11px] text-blue-200">
+                    {product.unit_label} · <strong className="text-orange-300">₹{product.selling_price}</strong>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-2 py-1">
-                  <button onClick={() => updateQty(product.id, -1)} className="p-0.5 text-slate-700 hover:text-orange-600">
+                <div className="flex items-center gap-1.5 rounded-xl bg-[#071329] px-2 py-1">
+                  <button onClick={() => updateQty(product.id, -1)} className="p-0.5 text-blue-100 hover:text-orange-400">
                     <Minus className="h-3.5 w-3.5" />
                   </button>
-                  <span className="min-w-4 text-center text-xs font-bold text-slate-900">{quantity}</span>
-                  <button onClick={() => updateQty(product.id, 1)} className="p-0.5 text-slate-700 hover:text-blue-700">
+                  <span className="min-w-4 text-center text-xs font-bold text-white">{quantity}</span>
+                  <button onClick={() => updateQty(product.id, 1)} className="p-0.5 text-blue-100 hover:text-orange-400">
                     <Plus className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -117,25 +128,21 @@ export function CartDrawer() {
           )}
         </div>
 
+        {/* Instant Summary & Checkout (Always Visible Without Scrolling) */}
         {cart.length > 0 && !orderSuccess && (
-          <div className="border-t border-slate-200/80 pt-4 space-y-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Delivery Address</label>
+          <div className="border-t border-white/15 pt-3 space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <input
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-600"
-                placeholder="Enter delivery address"
+                className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
+                placeholder="Delivery address"
               />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Gift Note (Optional)</label>
               <input
                 value={giftNote}
                 onChange={(e) => setGiftNote(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-600"
-                placeholder="Add a personal message..."
+                className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
+                placeholder="Gift note (optional)"
               />
             </div>
 
@@ -145,8 +152,8 @@ export function CartDrawer() {
                 onClick={() => setPaymentMethod("ONLINE")}
                 className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                   paymentMethod === "ONLINE"
-                    ? "border-blue-700 bg-blue-900 text-white shadow"
-                    : "border-slate-200 bg-white text-slate-700"
+                    ? "border-orange-400 bg-orange-500 text-white shadow"
+                    : "border-white/15 bg-white/10 text-blue-100"
                 }`}
               >
                 <CreditCard className="h-3.5 w-3.5" />
@@ -157,8 +164,8 @@ export function CartDrawer() {
                 onClick={() => setPaymentMethod("COD")}
                 className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                   paymentMethod === "COD"
-                    ? "border-orange-600 bg-orange-500 text-white shadow"
-                    : "border-slate-200 bg-white text-slate-700"
+                    ? "border-emerald-400 bg-emerald-600 text-white shadow"
+                    : "border-white/15 bg-white/10 text-blue-100"
                 }`}
               >
                 <Truck className="h-3.5 w-3.5" />
@@ -166,42 +173,52 @@ export function CartDrawer() {
               </button>
             </div>
 
-            <div className="flex items-center justify-between text-sm font-extrabold text-slate-900">
-              <span>Total Payable</span>
-              <span>₹{cartTotal.toFixed(2)}</span>
+            <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-xs space-y-1">
+              <div className="flex justify-between text-blue-200">
+                <span>Subtotal</span>
+                <span>₹{cartTotal.toFixed(0)}</span>
+              </div>
+              <div className="flex justify-between text-blue-200">
+                <span>Delivery</span>
+                <span className={deliveryFee === 0 ? "font-bold text-emerald-400" : ""}>
+                  {deliveryFee === 0 ? "FREE" : `₹${deliveryFee}`}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-white/10 pt-1.5 text-sm font-extrabold text-white">
+                <span>Total</span>
+                <span className="text-orange-300">₹{grandTotal.toFixed(0)}</span>
+              </div>
             </div>
 
             {error && (
-              <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+              <div className="rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-semibold text-rose-200">
                 {error}
               </div>
             )}
 
             {user ? (
-              <div className="space-y-2">
-                {paymentMethod === "COD" ? (
-                  <button
-                    onClick={handleCheckout}
-                    disabled={loading}
-                    className="w-full rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 py-3 text-sm font-extrabold text-white shadow-lg transition hover:brightness-110 disabled:opacity-60"
-                  >
-                    {loading ? "Placing COD Order..." : `Place COD Order (₹${cartTotal.toFixed(0)})`}
-                  </button>
-                ) : (
-                  <Link
-                    href="/payment"
-                    onClick={() => setCartOpen(false)}
-                    className="block w-full rounded-xl bg-gradient-to-r from-blue-800 to-blue-950 py-3 text-center text-sm font-extrabold text-white shadow-lg transition hover:brightness-110"
-                  >
-                    Proceed to Payment Gateway (₹{cartTotal.toFixed(0)}) →
-                  </Link>
-                )}
-              </div>
+              paymentMethod === "COD" ? (
+                <button
+                  onClick={handleCheckout}
+                  disabled={loading}
+                  className="w-full rounded-xl bg-orange-500 py-3 text-sm font-extrabold text-white shadow-lg transition hover:bg-orange-600 hover:shadow-[0_0_24px_rgba(249,115,22,0.5)] disabled:opacity-60"
+                >
+                  {loading ? "Placing Order..." : `Checkout COD · ₹${grandTotal.toFixed(0)}`}
+                </button>
+              ) : (
+                <Link
+                  href="/payment"
+                  onClick={() => setCartOpen(false)}
+                  className="block w-full rounded-xl bg-orange-500 py-3 text-center text-sm font-extrabold text-white shadow-lg transition hover:bg-orange-600 hover:shadow-[0_0_24px_rgba(249,115,22,0.5)]"
+                >
+                  Checkout Securely · ₹{grandTotal.toFixed(0)} →
+                </Link>
+              )
             ) : (
               <Link
                 href="/auth"
                 onClick={() => setCartOpen(false)}
-                className="block w-full rounded-xl bg-blue-900 py-3 text-center text-sm font-extrabold text-white shadow-lg"
+                className="block w-full rounded-xl bg-orange-500 py-3 text-center text-sm font-extrabold text-white shadow-lg"
               >
                 Login / Register to Checkout
               </Link>

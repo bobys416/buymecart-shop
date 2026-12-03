@@ -20,13 +20,8 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="scroll-smooth">
-      <body className="relative min-h-screen overflow-x-clip bg-gradient-to-br from-[#0b1b36] via-[#162a4f] to-[#3b1a0c] font-sans text-slate-900 antialiased">
+      <body className="relative min-h-screen overflow-x-clip bg-gradient-to-br from-[#071329] via-[#0b1b36] to-[#11274f] font-sans text-white antialiased">
         <RainThunderEffect />
-        {/* 4D Ambient Dynamic Depth Orbs (Navy + Orange -> Warm Bronze) */}
-        <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-          <div className="absolute -left-24 -top-24 h-96 w-96 animate-pulse rounded-full bg-blue-600/25 blur-3xl" />
-          <div className="absolute -right-24 top-1/3 h-96 w-96 animate-pulse rounded-full bg-orange-600/25 blur-3xl" />
-        </div>
         <AppProvider>
           <StorefrontShell>{children}</StorefrontShell>
         </AppProvider>

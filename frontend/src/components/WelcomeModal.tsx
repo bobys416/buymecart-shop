@@ -1,72 +1,71 @@
 ﻿"use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
-import { ShieldCheck, Sparkles, X } from "lucide-react";
+import { Gift, MessageCircle, X } from "lucide-react";
 
 export function WelcomeModal() {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    const seen = sessionStorage.getItem("bmc_welcomed");
-    if (!seen) {
+    const seen = sessionStorage.getItem("bmc_offer_15s");
+    if (seen) return;
+    const timer = setTimeout(() => {
       setOpen(true);
-      sessionStorage.setItem("bmc_welcomed", "1");
-    }
+      sessionStorage.setItem("bmc_offer_15s", "1");
+    }, 15000);
+    return () => clearTimeout(timer);
   }, []);
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
-      <div className="relative w-full max-w-lg overflow-hidden rounded-3xl border border-white/80 bg-white/85 p-6 shadow-2xl backdrop-blur-2xl">
+    <div className="fixed bottom-20 left-4 right-4 z-[65] sm:left-6 sm:right-auto sm:w-[370px]">
+      <div className="relative overflow-hidden rounded-3xl border border-orange-400/40 bg-[#0b1b36]/95 p-5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl">
         <button
           onClick={() => setOpen(false)}
-          aria-label="Close welcome message"
-          className="absolute right-4 top-4 rounded-full bg-slate-100 p-1.5 text-slate-600 transition hover:bg-slate-200"
+          aria-label="Close offer"
+          className="absolute right-3.5 top-3.5 rounded-full bg-white/10 p-1.5 text-blue-100 transition hover:bg-white/20"
         >
           <X className="h-4 w-4" />
         </button>
 
-        <div className="flex flex-col items-center text-center">
-          <img
-            src="/buymecart-logo.jpg"
-            alt="BuyMeCart"
-            className="mb-4 h-24 w-auto rounded-2xl object-contain shadow-sm"
-          />
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-orange-100 px-3 py-1 text-xs font-bold text-orange-700">
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Welcome to BuyMeCart</span>
+        <div className="flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-orange-500/20 text-orange-400 ring-1 ring-orange-400/40">
+            <Gift className="h-5 w-5" />
           </div>
-          <h2 className="mt-3 text-2xl font-extrabold text-slate-900">
-            Swagat hai aapka! One Brand, Every Celebration.
-          </h2>
-          <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            Fresh Sweets &amp; Snacks, Homemade Pickles, Curated Gifts, aur Kids Toys—sab kuch ek hi
-            trusted <strong className="text-blue-900">BuyMeCart</strong> experience mein, secure
-            Online &amp; COD checkout ke saath.
-          </p>
+          <div className="space-y-1.5 pr-4">
+            <span className="inline-block rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+              First Order Offer
+            </span>
+            <h3 className="text-base font-extrabold text-white">
+              Get ₹50 Off Your First Order
+            </h3>
+            <p className="text-xs leading-relaxed text-blue-100/85">
+              Use code <strong className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-orange-300">WELCOME50</strong> at checkout or join our WhatsApp community for festive drops.
+            </p>
+          </div>
+        </div>
 
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50/80 px-3 py-2 text-xs font-semibold text-blue-900">
-            <ShieldCheck className="h-4 w-4 text-blue-700" />
-            <span>Verified Accounts · Instant Order History · 100% Quality Checked</span>
-          </div>
-
-          <div className="mt-6 flex w-full gap-3">
-            <button
-              onClick={() => setOpen(false)}
-              className="flex-1 rounded-xl bg-gradient-to-r from-blue-800 to-blue-900 px-4 py-2.5 text-sm font-bold text-white shadow-lg transition hover:brightness-110"
-            >
-              Start Shopping
-            </button>
-            <Link
-              href="/auth"
-              onClick={() => setOpen(false)}
-              className="flex-1 rounded-xl border border-orange-300 bg-orange-50 px-4 py-2.5 text-sm font-bold text-orange-700 transition hover:bg-orange-100"
-            >
-              Login / Register
-            </Link>
-          </div>
+        <div className="mt-4 flex gap-2">
+          <button
+            onClick={() => {
+              navigator.clipboard?.writeText("WELCOME50");
+              setOpen(false);
+            }}
+            className="flex-1 rounded-xl bg-orange-500 py-2 text-xs font-extrabold text-white shadow transition hover:bg-orange-600 hover:shadow-[0_0_20px_rgba(249,115,22,0.45)]"
+          >
+            Copy WELCOME50
+          </button>
+          <a
+            href="https://wa.me/919999900001?text=Hi%20BuyMeCart%2C%20I%20would%20like%20to%20join%20the%20WhatsApp%20Community!"
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setOpen(false)}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-600/25 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-600/40"
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            WhatsApp Club
+          </a>
         </div>
       </div>
     </div>

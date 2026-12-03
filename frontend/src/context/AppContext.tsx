@@ -48,6 +48,11 @@ interface AppContextType {
   clearCart: () => void;
   cartCount: number;
   cartTotal: number;
+  wishlist: number[];
+  toggleWishlist: (productId: number) => void;
+  searchQuery: string;
+  setSearchQuery: (q: string) => void;
+  cartPulse: boolean;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -58,13 +63,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [wishlist, setWishlist] = useState<number[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [cartPulse, setCartPulse] = useState(false);
 
   useEffect(() => {
     const savedToken = localStorage.getItem("bmc_token");
     const savedCart = localStorage.getItem("bmc_cart");
+    const savedWish = localStorage.getItem("bmc_wishlist");
     if (savedCart) {
       try {
         setCart(JSON.parse(savedCart));
+      } catch {
+        // ignore
+      }
+    }
+    if (savedWish) {
+      try {
+        setWishlist(JSON.parse(savedWish));
       } catch {
         // ignore
       }
@@ -88,6 +104,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("bmc_cart", JSON.stringify(cart));
   }, [cart]);
 
+  useEffect(() => {
+    localStorage.setItem("bmc_wishlist", JSON.stringify(wishlist));
+  }, [wishlist]);
+
+  const toggleWishlist = (productId: number) => {
+    setWishlist((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
+    );
+  };
+
   const setSession = (newToken: string, newUser: UserProfile) => {
     localStorage.setItem("bmc_token", newToken);
     setToken(newToken);
@@ -101,6 +127,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addToCart = (product: StorefrontProduct) => {
+    setCartPulse(true);
+    setTimeout(() => setCartPulse(false), 450);
     setCart((prev) => {
       const existing = prev.find((i) => i.product.id === product.id);
       if (existing) {
@@ -141,6 +169,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         clearCart,
         cartCount,
         cartTotal,
+        wishlist,
+        toggleWishlist,
+        searchQuery,
+        setSearchQuery,
+        cartPulse,
       }}
     >
       {children}

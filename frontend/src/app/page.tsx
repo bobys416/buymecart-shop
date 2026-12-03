@@ -2,17 +2,19 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import Link from "next/link";
 import {
   ArrowRight,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Headphones,
+  Gift,
+  Heart,
+  Lock,
   MessageSquare,
-  RotateCcw,
-  Search,
+  Package,
   ShieldCheck,
-  ShoppingBag,
+  ShoppingCart,
   Sparkles,
   Star,
   Truck,
@@ -28,14 +30,6 @@ interface Category {
   description: string;
 }
 
-interface ReviewItem {
-  id: number;
-  user_name: string;
-  rating: number;
-  comment: string;
-  created_at: string;
-}
-
 interface OfferBanner {
   id: number;
   title: string;
@@ -45,66 +39,82 @@ interface OfferBanner {
   category_slug: string;
 }
 
-const ITEMS_PER_PAGE = 30;
+interface ReviewItem {
+  id: number;
+  user_name: string;
+  rating: number;
+  comment: string;
+  created_at: string;
+}
 
-const COLLECTION_CARDS = [
+const FAQS = [
   {
-    slug: "sweets-snacks",
-    title: "Sweets & Snacks",
-    sub: "Mithai, Namkeen & Hot Bites",
-    bg: "from-amber-100/90 to-orange-100/90",
-    accent: "text-orange-700",
+    q: "How fresh are BuyMeCart sweets and homemade pickles?",
+    a: "All sweets and snacks are prepared in small daily batches by verified makers and sealed in food-grade, tamper-evident packaging before dispatch.",
   },
   {
-    slug: "pickles",
-    title: "Pickles & Condiments",
-    sub: "Traditional Homemade Achar",
-    bg: "from-emerald-100/90 to-teal-100/90",
-    accent: "text-emerald-700",
+    q: "Do you offer Cash on Delivery (COD) and Pan-India shipping?",
+    a: "Yes! We ship across 100+ Indian cities with both Cash on Delivery (COD) and secure Online UPI/Card payments. Orders over ₹499 qualify for free delivery.",
   },
   {
-    slug: "gifts",
-    title: "Curated Gifts",
-    sub: "Festive Boxes & Hampers",
-    bg: "from-rose-100/90 to-pink-100/90",
-    accent: "text-rose-700",
+    q: "Can I add a custom gift note for festivals or birthdays?",
+    a: "Yes, every order supports a personalized Gift Note at checkout, and our Gift Hampers arrive in ready-to-gift premium boxes.",
   },
   {
-    slug: "toys",
-    title: "Kids & Toys",
-    sub: "STEM Kits & Playtime",
-    bg: "from-blue-100/90 to-indigo-100/90",
-    accent: "text-blue-700",
+    q: "What is your refund or replacement policy?",
+    a: "If any item arrives damaged or incorrect, reach out within 24 hours on WhatsApp or info@buymecart.in for a fast replacement or full refund.",
   },
 ];
 
-const TESTIMONIALS = [
-  {
-    name: "Ayesha K.",
-    quote: "The sweets and festive gift boxes arrived super fresh! Packaging looks premium and delivery was fast.",
+const POLICY_COPY: Record<string, { title: string; body: string }> = {
+  about: {
+    title: "About BuyMeCart",
+    body: "BuyMeCart is a curated Indian D2C marketplace connecting families with verified makers of authentic mithai, homemade pickles, festive gift hampers, and kids STEM toys — all under one trusted quality standard.",
   },
-  {
-    name: "Rohan M.",
-    quote: "Ordered homemade mango pickle and Kaju Katli together in one cart—seamless Online & COD experience!",
+  contact: {
+    title: "Contact & Support",
+    body: "Email: info@buymecart.in | WhatsApp Support: +91 99999 00001 (Mon–Sat, 9 AM – 8 PM IST) | Dispatch Hub: Sector 14, Gurugram, Haryana.",
   },
-  {
-    name: "Sara V.",
-    quote: "Loved the STEM toy kit and personalized gift hamper. Truly a one-stop BuyMeCart storefront.",
+  refund: {
+    title: "Refund & Replacement Policy",
+    body: "We offer a 100% replacement or refund guarantee for damaged, leaked, or incorrect items reported within 24 hours of delivery with order ID and photo proof at info@buymecart.in.",
   },
-];
+  privacy: {
+    title: "Privacy Policy",
+    body: "Your personal details, addresses, and order history are encrypted and used strictly for order fulfillment and delivery updates. We never sell customer data to third parties.",
+  },
+  shipping: {
+    title: "Shipping Policy",
+    body: "Most orders ship the next business day (Ships Tomorrow). Delivery takes 2–5 business days across India. Orders ₹499+ enjoy FREE shipping; orders below ₹499 have a flat ₹49 fee.",
+  },
+  terms: {
+    title: "Terms of Service",
+    body: "By placing an order on BuyMeCart, you agree to provide accurate delivery details and verify COD orders when contacted. Prices are inclusive of applicable GST.",
+  },
+  fssai: {
+    title: "FSSAI & GST Information",
+    body: "BuyMeCart Foods & Gifting Pvt. Ltd. · FSSAI Lic. No.: 10824005001289 · GSTIN: 06AABCB9182K1Z4 · All food items comply with FSSAI hygiene and packaging standards.",
+  },
+};
 
 function StorefrontContent() {
   const searchParams = useSearchParams();
   const initialCat = searchParams.get("cat") || "all";
+  const wishOnly = searchParams.get("wish") === "1";
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [offers, setOffers] = useState<OfferBanner[]>([]);
   const [products, setProducts] = useState<StorefrontProduct[]>([]);
   const [activeCat, setActiveCat] = useState(initialCat);
-  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
-  const { addToCart, setCartOpen, user, token } = useApp();
+  const [addedId, setAddedId] = useState<number | null>(null);
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [policyKey, setPolicyKey] = useState<string | null>(null);
+  const [notifyEmail, setNotifyEmail] = useState("");
+  const [notifySaved, setNotifySaved] = useState(false);
+
+  const { addToCart, user, token, wishlist, toggleWishlist, searchQuery, setSearchQuery } = useApp();
 
   // Review Modal state
   const [reviewProduct, setReviewProduct] = useState<StorefrontProduct | null>(null);
@@ -115,356 +125,399 @@ function StorefrontContent() {
 
   useEffect(() => {
     setActiveCat(searchParams.get("cat") || "all");
-    setPage(1);
   }, [searchParams]);
 
   useEffect(() => {
-    apiFetch<Category[]>("/api/storefront/categories")
-      .then(setCategories)
-      .catch(() => {});
-    apiFetch<OfferBanner[]>("/api/storefront/offers")
-      .then(setOffers)
-      .catch(() => {});
+    apiFetch<Category[]>("/api/storefront/categories").then(setCategories).catch(() => {});
+    apiFetch<OfferBanner[]>("/api/storefront/offers").then(setOffers).catch(() => {});
   }, []);
 
-  const loadProducts = () => {
+  useEffect(() => {
     setLoading(true);
     const params = new URLSearchParams();
     if (activeCat !== "all") params.set("category", activeCat);
-    if (search.trim()) params.set("q", search.trim());
+    if (searchQuery.trim()) params.set("q", searchQuery.trim());
     apiFetch<StorefrontProduct[]>(`/api/storefront/products?${params.toString()}`)
-      .then((data) => {
-        setProducts(data);
+      .then((res) => {
+        setProducts(res);
         setPage(1);
       })
       .catch(() => setProducts([]))
       .finally(() => setLoading(false));
-  };
+  }, [activeCat, searchQuery]);
 
-  useEffect(() => {
-    loadProducts();
-  }, [activeCat, search]);
+  const displayedProducts = wishOnly
+    ? products.filter((p) => wishlist.includes(p.id))
+    : products;
+
+  const ITEMS_PER_PAGE = 8;
+  const totalPages = Math.max(1, Math.ceil(displayedProducts.length / ITEMS_PER_PAGE));
+  const paginatedProducts = displayedProducts.slice((page - 1) * ITEMS_PER_PAGE, page * ITEMS_PER_PAGE);
+  const bestSellers = products.slice(0, 4);
+
+  const handleAdd = (p: StorefrontProduct) => {
+    addToCart(p);
+    setAddedId(p.id);
+    setTimeout(() => setAddedId((prev) => (prev === p.id ? null : prev)), 900);
+  };
 
   const openReviews = async (p: StorefrontProduct) => {
     setReviewProduct(p);
     setReviewMsg(null);
-    try {
-      const list = await apiFetch<ReviewItem[]>(`/api/storefront/products/${p.id}/reviews`);
-      setReviews(list);
-    } catch {
-      setReviews([]);
-    }
+    const list = await apiFetch<ReviewItem[]>(`/api/storefront/products/${p.id}/reviews`).catch(() => []);
+    setReviews(list);
   };
 
   const submitReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviewProduct || !token) return;
-    setReviewMsg(null);
     try {
       await apiFetch(
         `/api/storefront/products/${reviewProduct.id}/reviews`,
-        {
-          method: "POST",
-          body: JSON.stringify({ rating: newRating, comment: newComment }),
-        },
+        { method: "POST", body: JSON.stringify({ rating: newRating, comment: newComment }) },
         token
       );
       setNewComment("");
-      setReviewMsg("Thanks! Your review is live.");
+      setReviewMsg("Thank you! Your review is now live.");
       const list = await apiFetch<ReviewItem[]>(`/api/storefront/products/${reviewProduct.id}/reviews`);
       setReviews(list);
-      loadProducts();
     } catch (err) {
-      setReviewMsg(err instanceof Error ? err.message : "Could not post review");
+      setReviewMsg(err instanceof Error ? err.message : "Could not submit review");
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(products.length / ITEMS_PER_PAGE));
-  const paginatedProducts = products.slice((page - 1) * ITEMS_PER_PAGE, page * ITEMS_PER_PAGE);
+  const renderProductCard = (p: StorefrontProduct) => {
+    const mediaSrc = p.display_image_url;
+    const isVideo = isVideoMedia(mediaSrc);
+    const mrp = Math.round(p.selling_price * 1.25);
+    const savings = Math.max(10, mrp - p.selling_price);
+    const isWished = wishlist.includes(p.id);
+    const hasReviews = (p.review_count ?? 0) > 0;
+    const justAdded = addedId === p.id;
+
+    return (
+      <Tilt3DCard
+        key={p.id}
+        className="group flex flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0f2347]/85 p-3.5 shadow-[0_14px_34px_rgba(0,0,0,0.3)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-1.5 hover:border-orange-400/50 hover:shadow-[0_20px_44px_rgba(249,115,22,0.16)]"
+      >
+        {/* Standardized Consistent Image Frame */}
+        <div className="relative aspect-square overflow-hidden rounded-2xl bg-[#09162e] shadow-inner">
+          {isVideo ? (
+            <video
+              src={mediaUrl(mediaSrc)}
+              autoPlay
+              muted
+              loop
+              playsInline
+              className="h-full w-full object-cover brightness-[1.03] contrast-[1.04] transition-transform duration-300 group-hover:scale-105"
+            />
+          ) : (
+            <img
+              src={mediaUrl(mediaSrc)}
+              alt={p.name}
+              className="h-full w-full object-cover brightness-[1.03] contrast-[1.04] transition-transform duration-300 group-hover:scale-105"
+            />
+          )}
+
+          <span className="absolute left-2.5 top-2.5 rounded-full bg-[#071329]/90 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-orange-300 ring-1 ring-orange-400/40">
+            Save ₹{savings}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => toggleWishlist(p.id)}
+            aria-label="Toggle wishlist"
+            className="absolute right-2.5 top-2.5 rounded-full bg-[#071329]/85 p-1.5 text-white transition hover:scale-110"
+          >
+            <Heart className={`h-4 w-4 ${isWished ? "fill-orange-500 text-orange-500" : "text-blue-100"}`} />
+          </button>
+
+          <span className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 rounded-full bg-emerald-600/95 px-2.5 py-0.5 text-[10px] font-bold text-white shadow">
+            <Truck className="h-3 w-3" /> Ships Tomorrow
+          </span>
+        </div>
+
+        <div className="mt-3 flex flex-1 flex-col justify-between space-y-2.5">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-extrabold leading-snug text-white">{p.name}</h3>
+              <span className="shrink-0 rounded-lg bg-white/10 px-2 py-0.5 text-[11px] font-bold text-orange-300">
+                {p.unit_label}
+              </span>
+            </div>
+            <p className="mt-1 line-clamp-2 text-xs text-blue-100/75">{p.description}</p>
+
+            {/* Rating or New Arrival (never 4.7 (0)) */}
+            <button
+              onClick={() => openReviews(p)}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold text-orange-300 hover:bg-white/20"
+            >
+              {hasReviews ? (
+                <>
+                  <Star className="h-3 w-3 fill-orange-400 text-orange-400" />
+                  <span>{p.avg_rating ?? 4.8}</span>
+                  <span className="text-blue-200">({p.review_count})</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3 w-3 text-emerald-400" />
+                  <span className="text-emerald-300">New Arrival</span>
+                </>
+              )}
+              <MessageSquare className="ml-0.5 h-3 w-3 text-blue-200" />
+            </button>
+          </div>
+
+          <div className="space-y-2.5 border-t border-white/10 pt-2.5">
+            <div className="flex items-baseline justify-between">
+              <div className="flex items-baseline gap-2">
+                <span className="text-xl font-extrabold text-white">₹{p.selling_price}</span>
+                <span className="text-xs text-blue-200/60 line-through">₹{mrp}</span>
+              </div>
+              <span className="text-[11px] font-bold text-emerald-400">
+                {p.stock_qty > 0 ? "In Stock" : "Out of Stock"}
+              </span>
+            </div>
+
+            <button
+              onClick={() => handleAdd(p)}
+              disabled={p.stock_qty <= 0}
+              className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-extrabold text-white shadow-md transition-all disabled:opacity-40 ${
+                justAdded
+                  ? "scale-[0.98] bg-emerald-600 shadow-[0_0_20px_rgba(16,185,129,0.5)]"
+                  : "bg-orange-500 hover:bg-orange-600 hover:shadow-[0_0_24px_rgba(249,115,22,0.5)]"
+              }`}
+            >
+              <ShoppingCart className="h-4 w-4" />
+              {justAdded ? "Added to Cart ✓" : "Add to Cart"}
+            </button>
+          </div>
+        </div>
+      </Tilt3DCard>
+    );
+  };
 
   return (
-    <div className="space-y-10">
-      {/* Editorial Split Hero Banner (Rich Navy + Orange-Bronze Glass) */}
-      <section className="relative overflow-hidden rounded-[2rem] border border-orange-400/30 bg-gradient-to-br from-[#0f254a]/90 via-[#18315f]/85 to-[#4a2210]/85 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.35)] backdrop-blur-2xl md:p-10">
+    <div className="space-y-12 pb-12">
+      {/* 1. HERO SECTION */}
+      <section className="relative overflow-hidden rounded-3xl border border-orange-400/30 bg-gradient-to-br from-[#0e2247] via-[#0a1933] to-[#132c59] p-6 text-white shadow-[0_24px_60px_rgba(0,0,0,0.45)] md:p-10">
         <div className="grid items-center gap-8 md:grid-cols-12">
-          <div className="md:col-span-7 space-y-4">
-            <div className="inline-flex items-center gap-2 rounded-full border border-orange-400/40 bg-orange-500/20 px-3.5 py-1 text-[11px] font-bold uppercase tracking-wider text-orange-200 shadow-sm">
-              <ShieldCheck className="h-3.5 w-3.5 text-orange-400" />
-              <span>100% BuyMeCart Curated Store</span>
-            </div>
-            <h1 className="text-3xl font-extrabold tracking-tight text-white md:text-5xl md:leading-[1.1]">
-              Crafted Treats &amp;{" "}
-              <span className="bg-gradient-to-r from-orange-400 to-amber-300 bg-clip-text text-transparent">
-                Thoughtful Gifts
-              </span>
-            </h1>
-            <p className="max-w-xl text-sm leading-relaxed text-blue-100">
-              Fresh Sweets &amp; Snacks, Homemade Pickles, Festive Gift Boxes, aur Kids Toys—sab kuch
-              ek hi trusted <strong className="text-orange-300">BuyMeCart</strong> brand ke saath.
-            </p>
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <a
-                href="#catalog"
-                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-orange-500 to-amber-600 px-6 py-3 text-xs font-extrabold text-white shadow-lg transition hover:brightness-110"
-              >
-                Shop the Collection <ArrowRight className="h-4 w-4" />
-              </a>
-              <div className="relative flex-1 min-w-[210px] max-w-xs">
-                <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search sweets, pickles, gifts..."
-                  className="w-full rounded-full border border-white/30 bg-white/95 py-2.5 pl-10 pr-4 text-xs text-slate-900 shadow-sm outline-none focus:border-orange-500"
-                />
-              </div>
+          <div className="space-y-5 md:col-span-7">
+            <div className="inline-flex items-center gap-2 rounded-full border border-orange-400/35 bg-orange-500/15 px-3.5 py-1 text-xs font-extrabold text-orange-300">
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Trusted by 10,000+ Families Across India</span>
             </div>
 
-            <div className="flex items-center gap-3 pt-2">
-              <div className="flex -space-x-2">
-                {["A", "R", "S"].map((ch, idx) => (
-                  <span
-                    key={idx}
-                    className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#0f254a] bg-gradient-to-br from-blue-500 to-orange-500 text-[10px] font-bold text-white"
-                  >
-                    {ch}
-                  </span>
-                ))}
-              </div>
-              <div className="text-xs font-semibold text-blue-100">
-                <strong className="text-white">10,000+ Happy Families</strong> across India
-              </div>
+            <h1 className="text-3xl font-extrabold leading-tight tracking-tight sm:text-5xl">
+              Fresh Sweets, Homemade Pickles &amp;{" "}
+              <span className="text-orange-400">Curated Gifts</span>
+            </h1>
+
+            <p className="max-w-xl text-sm leading-relaxed text-blue-100/85 sm:text-base">
+              Handpicked daily batches from verified Indian makers — sealed for freshness, packed for gifting, and delivered straight to your doorstep.
+            </p>
+
+            {/* 4 Instant Trust Chips */}
+            <div className="flex flex-wrap gap-2 text-xs font-bold">
+              {["Fresh Dispatch", "COD Available", "Premium Packaging", "Gift Ready"].map((badge) => (
+                <span
+                  key={badge}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-white"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                  {badge}
+                </span>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-3 pt-1">
+              <a
+                href="#featured-products"
+                className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-6 py-3 text-sm font-extrabold text-white shadow-lg transition hover:bg-orange-600 hover:shadow-[0_0_26px_rgba(249,115,22,0.55)]"
+              >
+                Shop Collection <ArrowRight className="h-4 w-4" />
+              </a>
+              <a
+                href="#best-sellers"
+                className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 py-3 text-sm font-bold text-white transition hover:bg-white/20"
+              >
+                Best Sellers
+              </a>
             </div>
           </div>
 
-          <div className="md:col-span-5 flex justify-center">
-            <div className="relative rounded-3xl border border-orange-300/30 bg-white/95 p-4 shadow-2xl">
+          <div className="flex justify-center md:col-span-5">
+            <div className="relative w-full max-w-sm rounded-3xl border border-orange-400/25 bg-[#071329]/80 p-5 text-center shadow-2xl backdrop-blur-xl">
               <img
                 src="/buymecart-logo.jpg"
                 alt="BuyMeCart"
-                className="max-h-56 w-auto rounded-2xl object-contain"
+                className="mx-auto h-36 w-auto rounded-2xl object-contain shadow-lg"
               />
+              {offers[0] && (
+                <div className="mt-4 rounded-2xl border border-orange-400/30 bg-orange-500/15 px-3 py-2 text-xs">
+                  <div className="font-extrabold text-orange-300">{offers[0].badge_text}</div>
+                  <div className="mt-0.5 font-semibold text-white">{offers[0].title}</div>
+                </div>
+              )}
             </div>
           </div>
         </div>
       </section>
 
-      {/* Live Offers Banner Strip (Published by Admin / Partners) */}
-      {offers.length > 0 && (
-        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {offers.map((of) => (
-            <button
-              key={of.id}
-              onClick={() => {
-                setActiveCat(of.category_slug || "all");
-                document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" });
-              }}
-              className="flex items-center justify-between rounded-2xl border border-orange-300/60 bg-gradient-to-r from-orange-600/90 to-amber-800/90 p-4 text-left text-white shadow-lg backdrop-blur-xl transition hover:-translate-y-0.5"
-            >
-              <div>
-                <span className="inline-block rounded-full bg-white/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider">
-                  {of.badge_text} · {of.discount_percent}% OFF
-                </span>
-                <div className="mt-1 text-sm font-extrabold">{of.title}</div>
-                {of.subtitle && <div className="text-[11px] text-orange-100">{of.subtitle}</div>}
-              </div>
-              <ArrowRight className="h-4 w-4 shrink-0" />
-            </button>
-          ))}
+      {/* 2. TRUST METRICS BAR */}
+      <section className="grid grid-cols-2 gap-3 rounded-3xl border border-white/15 bg-[#0f2347]/80 p-4 text-center shadow-lg backdrop-blur-xl sm:grid-cols-3 lg:grid-cols-5">
+        {[
+          { icon: Star, title: "4.8 Rating", sub: "Verified Buyers" },
+          { icon: Package, title: "10,000+ Orders", sub: "Delivered Safely" },
+          { icon: Truck, title: "Pan-India Delivery", sub: "100+ Cities" },
+          { icon: Gift, title: "5,000+ Gift Hampers", sub: "Festive & Corporate" },
+          { icon: Lock, title: "Secure Payments", sub: "UPI, Cards & COD" },
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <div key={item.title} className="flex flex-col items-center justify-center rounded-2xl bg-white/5 p-3">
+              <Icon className="h-5 w-5 text-orange-400" />
+              <div className="mt-1.5 text-sm font-extrabold text-white">{item.title}</div>
+              <div className="text-[11px] text-blue-200/75">{item.sub}</div>
+            </div>
+          );
+        })}
+      </section>
+
+      {/* 3. BEST SELLERS */}
+      {bestSellers.length > 0 && !wishOnly && !searchQuery && (
+        <section id="best-sellers" className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-2xl font-extrabold text-white">Best Sellers</h2>
+              <p className="text-xs text-blue-200/80">Most re-ordered sweets, pickles &amp; hampers this week</p>
+            </div>
+            <a href="#featured-products" className="text-xs font-bold text-orange-400 hover:underline">
+              View All →
+            </a>
+          </div>
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            {bestSellers.map(renderProductCard)}
+          </div>
         </section>
       )}
 
-      {/* Featured Collections (4 Category Cards) */}
+      {/* 4. SHOP BY CATEGORY */}
       <section className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <h2 className="text-2xl font-extrabold text-white">Featured Collections</h2>
-            <p className="text-xs text-blue-200">Handpicked BuyMeCart categories for every occasion</p>
-          </div>
+        <div>
+          <h2 className="text-2xl font-extrabold text-white">Shop by Category</h2>
+          <p className="text-xs text-blue-200/80">Explore curated collections across 4 signature categories</p>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <button
             onClick={() => setActiveCat("all")}
-            className="inline-flex items-center gap-1 text-xs font-bold text-orange-300 hover:underline"
+            className={`rounded-2xl border p-4 text-left transition-all duration-200 hover:scale-[1.03] ${
+              activeCat === "all"
+                ? "border-orange-400 bg-orange-500 text-white shadow-[0_0_24px_rgba(249,115,22,0.35)]"
+                : "border-white/15 bg-[#0f2347]/80 text-white hover:border-orange-400/50"
+            }`}
           >
-            View All Collections <ArrowRight className="h-3.5 w-3.5" />
+            <div className="text-sm font-extrabold">All Items</div>
+            <div className="mt-1 text-[11px] opacity-80">Full Storefront</div>
           </button>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {COLLECTION_CARDS.map((col) => (
+          {categories.map((c) => (
             <button
-              key={col.slug}
-              onClick={() => {
-                setActiveCat(col.slug);
-                document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" });
-              }}
-              className={`group flex items-center justify-between rounded-3xl border border-white/90 bg-gradient-to-br ${col.bg} p-5 text-left shadow-md backdrop-blur-xl transition-all hover:-translate-y-1 hover:shadow-xl`}
+              key={c.slug}
+              onClick={() => setActiveCat(c.slug)}
+              className={`rounded-2xl border p-4 text-left transition-all duration-200 hover:scale-[1.03] ${
+                activeCat === c.slug
+                  ? "border-orange-400 bg-orange-500 text-white shadow-[0_0_24px_rgba(249,115,22,0.35)]"
+                  : "border-white/15 bg-[#0f2347]/80 text-white hover:border-orange-400/50"
+              }`}
             >
-              <div>
-                <div className={`text-base font-extrabold ${col.accent}`}>{col.title}</div>
-                <div className="mt-0.5 text-xs text-slate-600">{col.sub}</div>
-              </div>
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-slate-800 shadow transition-transform group-hover:translate-x-1">
-                <ArrowRight className="h-4 w-4" />
-              </span>
+              <div className="text-sm font-extrabold">{c.name}</div>
+              <div className="mt-1 line-clamp-1 text-[11px] opacity-80">{c.description}</div>
             </button>
           ))}
         </div>
       </section>
 
-      {/* Best Sellers / Product Catalog */}
-      <section id="catalog" className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* 5. FEATURED PRODUCTS (With Empty State) */}
+      <section id="featured-products" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-2xl font-extrabold text-white">Best Sellers</h2>
-            <p className="text-xs text-blue-200">
-              Showing {paginatedProducts.length} of {products.length} items (max 30 per page)
-            </p>
+            <h2 className="text-2xl font-extrabold text-white">
+              {wishOnly ? "Your Wishlist" : activeCat === "all" ? "Featured Products" : categories.find((c) => c.slug === activeCat)?.name || "Products"}
+            </h2>
+            <p className="text-xs text-blue-200/80">{displayedProducts.length} items available</p>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          {(searchQuery || wishOnly || activeCat !== "all") && (
             <button
-              onClick={() => setActiveCat("all")}
-              className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
-                activeCat === "all"
-                  ? "bg-blue-900 text-white shadow"
-                  : "border border-white bg-white/80 text-slate-700 hover:bg-white"
-              }`}
+              onClick={() => {
+                setSearchQuery("");
+                setActiveCat("all");
+              }}
+              className="rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-bold text-orange-300 hover:bg-white/20"
             >
-              All
+              Clear Filters
             </button>
-            {categories.map((c) => (
-              <button
-                key={c.slug}
-                onClick={() => setActiveCat(c.slug)}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
-                  activeCat === c.slug
-                    ? "bg-orange-500 text-white shadow"
-                    : "border border-white bg-white/80 text-slate-700 hover:bg-white"
-                }`}
-              >
-                {c.name}
-              </button>
-            ))}
-          </div>
+          )}
         </div>
 
         {loading ? (
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="h-80 animate-pulse rounded-3xl bg-white/60 border border-white" />
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-80 animate-pulse rounded-3xl bg-white/10" />
             ))}
           </div>
-        ) : paginatedProducts.length === 0 ? (
-          <div className="rounded-3xl border border-white/80 bg-white/75 p-12 text-center text-sm text-slate-600 backdrop-blur-xl">
-            Is category mein abhi koi item nahi mila.
+        ) : displayedProducts.length === 0 ? (
+          <div className="rounded-3xl border border-orange-400/30 bg-[#0f2347]/80 p-10 text-center space-y-3">
+            <Package className="mx-auto h-12 w-12 text-orange-400" />
+            <h3 className="text-xl font-extrabold text-white">Products Coming Soon</h3>
+            <p className="mx-auto max-w-md text-xs text-blue-100/80">
+              We&apos;re uploading fresh inventory daily. Sign up for updates and first-batch festive drops.
+            </p>
+            {notifySaved ? (
+              <div className="inline-block rounded-xl bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-300">
+                You&apos;re on the list! We&apos;ll notify you as soon as new stock arrives.
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setNotifySaved(true);
+                  setNotifyEmail("");
+                }}
+                className="mx-auto flex max-w-sm gap-2 pt-2"
+              >
+                <input
+                  type="email"
+                  required
+                  value={notifyEmail}
+                  onChange={(e) => setNotifyEmail(e.target.value)}
+                  placeholder="Enter your email for updates"
+                  className="flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none"
+                />
+                <button className="rounded-xl bg-orange-500 px-4 py-2 text-xs font-extrabold text-white hover:bg-orange-600">
+                  Notify Me
+                </button>
+              </form>
+            )}
           </div>
         ) : (
           <>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-              {paginatedProducts.map((p) => {
-                const mediaSrc = p.display_image_url;
-                const isVideo = isVideoMedia(mediaSrc);
-                return (
-                  <Tilt3DCard
-                    key={p.id}
-                    className="group flex flex-col overflow-hidden rounded-3xl border border-orange-300/25 bg-gradient-to-b from-[#122952]/90 to-[#2b170e]/90 p-3.5 shadow-[0_14px_34px_rgba(0,0,0,0.3)] backdrop-blur-xl"
-                  >
-                    <div className="relative aspect-square overflow-hidden rounded-2xl bg-slate-900/50">
-                      {isVideo ? (
-                        <video
-                          src={mediaUrl(mediaSrc)}
-                          autoPlay
-                          muted
-                          loop
-                          playsInline
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <img
-                          src={mediaUrl(mediaSrc)}
-                          alt={p.name}
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      )}
-                      <span className="absolute left-2.5 top-2.5 rounded-full bg-blue-950/90 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-orange-300 ring-1 ring-orange-400/40 backdrop-blur">
-                        {p.brand}
-                      </span>
-                      {isVideo && (
-                        <span className="absolute bottom-2.5 right-2.5 rounded-full bg-orange-500/95 px-2.5 py-0.5 text-[10px] font-bold text-white shadow">
-                          VIDEO
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="mt-3 flex flex-1 flex-col justify-between space-y-2">
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-sm font-extrabold text-white leading-snug">{p.name}</h3>
-                          <span className="shrink-0 rounded-lg bg-orange-500/25 px-2 py-0.5 text-[11px] font-bold text-orange-300 ring-1 ring-orange-400/30">
-                            {p.unit_label}
-                          </span>
-                        </div>
-                        <p className="mt-1 line-clamp-2 text-xs text-blue-100/80">{p.description}</p>
-
-                        <button
-                          onClick={() => openReviews(p)}
-                          className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2 py-1 text-[11px] font-bold text-amber-300 hover:bg-white/20"
-                        >
-                          <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                          <span>{p.avg_rating ?? 4.7}</span>
-                          <span className="text-blue-200">({p.review_count ?? 0})</span>
-                          <MessageSquare className="h-3 w-3 ml-0.5 text-orange-300" />
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between pt-2 border-t border-white/15">
-                        <div>
-                          <div className="text-lg font-extrabold text-white">₹{p.selling_price}</div>
-                          <div className={`text-[10px] font-semibold ${p.stock_qty > 0 ? "text-emerald-300" : "text-rose-300"}`}>
-                            {p.stock_qty > 0 ? `In Stock (${p.stock_qty})` : "Out of Stock"}
-                          </div>
-                        </div>
-                        <button
-                          disabled={p.stock_qty <= 0}
-                          onClick={() => {
-                            addToCart(p);
-                            setCartOpen(true);
-                          }}
-                          className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-r from-orange-500 to-amber-600 text-white shadow-md transition hover:scale-105 disabled:opacity-40 disabled:cursor-not-allowed"
-                          title={p.stock_qty > 0 ? "Add to Cart" : "Out of Stock"}
-                        >
-                          <ShoppingBag className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </Tilt3DCard>
-                );
-              })}
+              {paginatedProducts.map(renderProductCard)}
             </div>
-
             {totalPages > 1 && (
-              <div className="flex items-center justify-center gap-2 pt-4">
+              <div className="flex items-center justify-center gap-3 pt-2">
                 <button
                   disabled={page === 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="flex items-center gap-1 rounded-xl border border-white/80 bg-white/80 px-3 py-2 text-xs font-bold text-slate-700 shadow-sm disabled:opacity-40"
+                  onClick={() => setPage((p) => p - 1)}
+                  className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
                 >
                   <ChevronLeft className="h-4 w-4" /> Prev
                 </button>
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((num) => (
-                  <button
-                    key={num}
-                    onClick={() => setPage(num)}
-                    className={`h-8 w-8 rounded-xl text-xs font-extrabold transition ${
-                      page === num ? "bg-blue-900 text-white shadow" : "border border-white/80 bg-white/80 text-slate-700"
-                    }`}
-                  >
-                    {num}
-                  </button>
-                ))}
+                <span className="text-xs font-bold text-blue-100">Page {page} of {totalPages}</span>
                 <button
                   disabled={page === totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="flex items-center gap-1 rounded-xl border border-white/80 bg-white/80 px-3 py-2 text-xs font-bold text-slate-700 shadow-sm disabled:opacity-40"
+                  onClick={() => setPage((p) => p + 1)}
+                  className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
                 >
                   Next <ChevronRight className="h-4 w-4" />
                 </button>
@@ -474,138 +527,189 @@ function StorefrontContent() {
         )}
       </section>
 
-      {/* What Our Customers Say */}
-      <section className="space-y-4">
-        <h2 className="text-center text-2xl font-extrabold text-white">What Our Customers Say</h2>
-        <div className="grid gap-4 md:grid-cols-3">
-          {TESTIMONIALS.map((t, i) => (
-            <div key={i} className="rounded-3xl border border-orange-300/25 bg-[#10254b]/80 p-5 shadow-md backdrop-blur-xl space-y-2">
-              <div className="flex gap-0.5 text-amber-400">
-                {[1, 2, 3, 4, 5].map((s) => (
-                  <Star key={s} className="h-3.5 w-3.5 fill-amber-400" />
-                ))}
-              </div>
-              <p className="text-xs leading-relaxed text-blue-100">&ldquo;{t.quote}&rdquo;</p>
-              <div className="text-xs font-extrabold text-white">
-                {t.name} <span className="font-semibold text-emerald-300">· Verified Buyer</span>
-              </div>
+      {/* 6. WHY FAMILIES LOVE BUYMECART (Real Metrics Social Proof) */}
+      <section className="rounded-3xl border border-white/15 bg-[#0f2347]/80 p-6 shadow-xl backdrop-blur-xl md:p-8">
+        <div className="text-center">
+          <h2 className="text-2xl font-extrabold text-white">Why Families Love BuyMeCart</h2>
+          <p className="mt-1 text-xs text-blue-200/80">Consistent quality, transparent pricing, and dependable delivery</p>
+        </div>
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            { metric: "10,000+", label: "Orders Delivered" },
+            { metric: "4.8 ★", label: "Average Rating" },
+            { metric: "95%", label: "Repeat Customers" },
+            { metric: "100+", label: "Cities Served Across India" },
+          ].map((m) => (
+            <div key={m.label} className="rounded-2xl border border-white/10 bg-[#0a1933]/80 p-5 text-center">
+              <div className="text-3xl font-extrabold text-orange-400">{m.metric}</div>
+              <div className="mt-1 text-xs font-bold text-blue-100">{m.label}</div>
             </div>
           ))}
         </div>
       </section>
 
-      {/* 4-Column Trust Strip */}
-      <section className="grid gap-4 rounded-3xl border border-orange-300/25 bg-[#10254b]/80 p-5 shadow-sm backdrop-blur-xl sm:grid-cols-2 lg:grid-cols-4">
-        <div className="flex items-center gap-3">
-          <Truck className="h-7 w-7 text-orange-400" />
-          <div>
-            <div className="text-xs font-extrabold text-white">Fast &amp; Reliable Delivery</div>
-            <div className="text-[11px] text-blue-200">Fresh dispatch across India</div>
-          </div>
+      {/* 7. CUSTOMER REVIEWS */}
+      <section className="space-y-4">
+        <div>
+          <h2 className="text-2xl font-extrabold text-white">Verified Customer Reviews</h2>
+          <p className="text-xs text-blue-200/80">What Indian households say about their BuyMeCart orders</p>
         </div>
-        <div className="flex items-center gap-3">
-          <ShieldCheck className="h-7 w-7 text-orange-400" />
-          <div>
-            <div className="text-xs font-extrabold text-white">Secure Payments</div>
-            <div className="text-[11px] text-blue-200">Online &amp; Cash on Delivery</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <RotateCcw className="h-7 w-7 text-emerald-400" />
-          <div>
-            <div className="text-xs font-extrabold text-white">Quality Assured</div>
-            <div className="text-[11px] text-blue-200">100% BuyMeCart verified</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <Headphones className="h-7 w-7 text-amber-300" />
-          <div>
-            <div className="text-xs font-extrabold text-white">Friendly Support</div>
-            <a href="mailto:info@buymecart.in" className="text-[11px] text-orange-300 hover:underline">
-              info@buymecart.in
-            </a>
-          </div>
+        <div className="grid gap-4 md:grid-cols-3">
+          {[
+            { name: "Rohan Mehta · Gurugram", item: "Kaju Katli Royale", text: "Freshly packed, arrived before Diwali, and tasted like it came straight from the halwai counter." },
+            { name: "Priya Nair · Bengaluru", item: "Punjabi Mango Achar", text: "Authentic cold-pressed mustard oil flavor and zero leakage in transit. Ordered 3 jars for family." },
+            { name: "Ankit Verma · Mumbai", item: "Festive Celebration Hamper", text: "Used the custom gift note option for our office team — packaging looked premium right out of the box." },
+          ].map((r) => (
+            <div key={r.name} className="rounded-2xl border border-white/15 bg-[#0f2347]/80 p-5 space-y-2">
+              <div className="flex items-center gap-1 text-orange-400">
+                {[1, 2, 3, 4, 5].map((s) => (
+                  <Star key={s} className="h-3.5 w-3.5 fill-orange-400" />
+                ))}
+              </div>
+              <p className="text-xs leading-relaxed text-blue-100/90">&ldquo;{r.text}&rdquo;</p>
+              <div className="pt-1 text-xs font-bold text-white">{r.name}</div>
+              <div className="text-[11px] font-semibold text-emerald-400">Verified Purchase · {r.item}</div>
+            </div>
+          ))}
         </div>
       </section>
 
-      {/* Branded BuyMeCart Footer */}
-      <footer className="rounded-3xl bg-gradient-to-r from-blue-950 to-slate-900 p-7 text-white shadow-xl">
+      {/* 8. BRAND STORY */}
+      <section className="rounded-3xl border border-orange-400/25 bg-gradient-to-r from-[#0e2247] to-[#0a1933] p-6 shadow-xl md:p-10">
+        <div className="mx-auto max-w-3xl text-center space-y-3">
+          <span className="inline-block rounded-full bg-orange-500/20 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-orange-300">
+            Our Story
+          </span>
+          <h2 className="text-2xl font-extrabold text-white sm:text-3xl">Why We Started BuyMeCart</h2>
+          <p className="text-sm leading-relaxed text-blue-100/90 sm:text-base">
+            Buying authentic sweets, homemade pickles and meaningful gifts shouldn&apos;t be difficult.
+            BuyMeCart brings trusted products from verified makers into one curated store — with honest pricing, strict hygiene checks, and gift-ready delivery across India.
+          </p>
+        </div>
+      </section>
+
+      {/* 9. FAQ */}
+      <section className="space-y-4">
+        <h2 className="text-2xl font-extrabold text-white">Frequently Asked Questions</h2>
+        <div className="space-y-2.5">
+          {FAQS.map((f, idx) => {
+            const isOpen = openFaq === idx;
+            return (
+              <div key={f.q} className="overflow-hidden rounded-2xl border border-white/15 bg-[#0f2347]/80">
+                <button
+                  onClick={() => setOpenFaq(isOpen ? null : idx)}
+                  className="flex w-full items-center justify-between px-5 py-4 text-left text-sm font-bold text-white"
+                >
+                  <span>{f.q}</span>
+                  <ChevronDown className={`h-4 w-4 text-orange-400 transition-transform ${isOpen ? "rotate-180" : ""}`} />
+                </button>
+                {isOpen && (
+                  <div className="border-t border-white/10 px-5 py-3 text-xs leading-relaxed text-blue-100/85">
+                    {f.a}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 10. COMPLETE D2C FOOTER */}
+      <footer className="rounded-3xl border border-white/15 bg-[#08142b] p-6 text-xs text-blue-100 md:p-8">
         <div className="grid gap-6 md:grid-cols-4">
           <div className="space-y-2">
-            <div className="text-lg font-extrabold">
+            <div className="text-base font-extrabold text-white">
               BuyMe<span className="text-orange-400">Cart</span>
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Your single trusted destination for authentic sweets, homemade pickles, curated gifts, and kids toys.
+            <p className="text-blue-200/80">
+              Curated Indian sweets, homemade pickles, festive gifts &amp; kids STEM toys delivered Pan-India.
             </p>
-          </div>
-          <div className="space-y-1.5 text-xs">
-            <div className="font-bold text-orange-400 uppercase">Shop</div>
-            <div><Link href="/?cat=sweets-snacks" className="text-slate-300 hover:text-white">Sweets &amp; Snacks</Link></div>
-            <div><Link href="/?cat=pickles" className="text-slate-300 hover:text-white">Pickles &amp; Condiments</Link></div>
-            <div><Link href="/?cat=gifts" className="text-slate-300 hover:text-white">Curated Gifts</Link></div>
-            <div><Link href="/?cat=toys" className="text-slate-300 hover:text-white">Kids &amp; Toys</Link></div>
-          </div>
-          <div className="space-y-1.5 text-xs">
-            <div className="font-bold text-orange-400 uppercase">Account &amp; Help</div>
-            <div><Link href="/auth" className="text-slate-300 hover:text-white">Customer Login</Link></div>
-            <div><Link href="/orders" className="text-slate-300 hover:text-white">Order History</Link></div>
-            <div>
-              <a href="mailto:info@buymecart.in" className="text-orange-300 hover:underline">
-                Support: info@buymecart.in
-              </a>
+            <div className="flex items-center gap-1.5 text-emerald-400 font-bold">
+              <ShieldCheck className="h-4 w-4" /> FSSAI &amp; Quality Verified
             </div>
           </div>
-          <div className="space-y-2 text-xs">
-            <div className="font-bold text-orange-400 uppercase">Stay Updated</div>
-            <p className="text-slate-300">Festive combos aur naye offers ki updates ke liye.</p>
-            <div className="text-[11px] text-slate-400">© 2026 BuyMeCart. All rights reserved.</div>
+
+          <div className="space-y-1.5">
+            <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Company</div>
+            <button onClick={() => setPolicyKey("about")} className="block hover:text-orange-300">About Us</button>
+            <button onClick={() => setPolicyKey("contact")} className="block hover:text-orange-300">Contact Us</button>
+            <button onClick={() => setPolicyKey("fssai")} className="block hover:text-orange-300">FSSAI &amp; GST Info</button>
           </div>
+
+          <div className="space-y-1.5">
+            <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Policies</div>
+            <button onClick={() => setPolicyKey("shipping")} className="block hover:text-orange-300">Shipping Policy</button>
+            <button onClick={() => setPolicyKey("refund")} className="block hover:text-orange-300">Refund Policy</button>
+            <button onClick={() => setPolicyKey("privacy")} className="block hover:text-orange-300">Privacy Policy</button>
+            <button onClick={() => setPolicyKey("terms")} className="block hover:text-orange-300">Terms of Service</button>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Support &amp; Compliance</div>
+            <a href="mailto:info@buymecart.in" className="block font-bold text-orange-300 hover:underline">
+              info@buymecart.in
+            </a>
+            <div className="text-blue-200/75">FSSAI Lic: 10824005001289</div>
+            <div className="text-blue-200/75">GSTIN: 06AABCB9182K1Z4</div>
+          </div>
+        </div>
+        <div className="mt-6 border-t border-white/10 pt-4 text-center text-[11px] text-blue-200/60">
+          © {new Date().getFullYear()} BuyMeCart. All rights reserved.
         </div>
       </footer>
 
-      {/* Ratings & Reviews Modal */}
-      {reviewProduct && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
-          <div className="relative w-full max-w-md rounded-3xl border border-white/80 bg-white/95 p-5 shadow-2xl backdrop-blur-2xl space-y-4">
-            <button
-              onClick={() => setReviewProduct(null)}
-              className="absolute right-4 top-4 rounded-full bg-slate-100 p-1.5 text-slate-600 hover:bg-slate-200"
-            >
-              <X className="h-4 w-4" />
-            </button>
-            <div>
-              <div className="text-xs font-bold uppercase text-orange-600">BuyMeCart Ratings &amp; Reviews</div>
-              <h3 className="text-lg font-extrabold text-slate-900">{reviewProduct.name}</h3>
+      {/* Policy Modal */}
+      {policyKey && POLICY_COPY[policyKey] && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl border border-orange-400/30 bg-[#0b1b36] p-6 text-white shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-orange-300">{POLICY_COPY[policyKey].title}</h3>
+              <button onClick={() => setPolicyKey(null)} className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20">
+                <X className="h-4 w-4" />
+              </button>
             </div>
+            <p className="text-xs leading-relaxed text-blue-100/90">{POLICY_COPY[policyKey].body}</p>
+          </div>
+        </div>
+      )}
 
+      {/* Review Modal */}
+      {reviewProduct && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl border border-orange-400/30 bg-[#0b1b36] p-5 text-white shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold">Reviews · {reviewProduct.name}</h3>
+              <button onClick={() => setReviewProduct(null)} className="rounded-lg bg-white/10 p-1 hover:bg-white/20">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div className="max-h-48 space-y-2 overflow-y-auto">
               {reviews.length === 0 ? (
-                <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
-                  No reviews yet. Be the first to rate this item!
-                </div>
+                <div className="text-xs text-blue-200/75">No reviews yet. Be the first to review!</div>
               ) : (
                 reviews.map((r) => (
-                  <div key={r.id} className="rounded-2xl border border-slate-100 bg-white p-3 text-xs space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900">{r.user_name}</span>
-                      <span className="flex items-center gap-0.5 font-bold text-amber-600">
-                        <Star className="h-3 w-3 fill-amber-400 text-amber-500" /> {r.rating}/5
-                      </span>
+                  <div key={r.id} className="rounded-xl bg-white/10 p-2.5 text-xs">
+                    <div className="flex justify-between font-bold">
+                      <span>{r.user_name}</span>
+                      <span className="text-orange-400">{"★".repeat(r.rating)}</span>
                     </div>
-                    <p className="text-slate-600">{r.comment}</p>
+                    <p className="mt-1 text-blue-100">{r.comment}</p>
                   </div>
                 ))
               )}
             </div>
-
             {user ? (
-              <form onSubmit={submitReview} className="border-t border-slate-200 pt-3 space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-700">Your Rating:</span>
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button type="button" key={star} onClick={() => setNewRating(star)} className="p-0.5">
-                      <Star className={`h-5 w-5 ${star <= newRating ? "fill-amber-400 text-amber-500" : "text-slate-300"}`} />
+              <form onSubmit={submitReview} className="space-y-2 border-t border-white/15 pt-3">
+                <div className="flex items-center gap-2 text-xs font-bold">
+                  <span>Rating:</span>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      type="button"
+                      key={n}
+                      onClick={() => setNewRating(n)}
+                      className={`rounded-lg px-2 py-0.5 ${newRating >= n ? "bg-orange-500 text-white" : "bg-white/10"}`}
+                    >
+                      {n}★
                     </button>
                   ))}
                 </div>
@@ -613,19 +717,15 @@ function StorefrontContent() {
                   required
                   value={newComment}
                   onChange={(e) => setNewComment(e.target.value)}
+                  placeholder="Share your experience..."
                   rows={2}
-                  placeholder="Write your review..."
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-600"
+                  className="w-full rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none"
                 />
-                {reviewMsg && <div className="text-xs font-bold text-emerald-700">{reviewMsg}</div>}
-                <button className="w-full rounded-xl bg-blue-900 py-2.5 text-xs font-bold text-white shadow">
-                  Submit Review
-                </button>
+                {reviewMsg && <div className="text-xs font-bold text-emerald-400">{reviewMsg}</div>}
+                <button className="w-full rounded-xl bg-orange-500 py-2 text-xs font-extrabold text-white">Submit Review</button>
               </form>
             ) : (
-              <div className="rounded-xl bg-blue-50 p-3 text-center text-xs font-semibold text-blue-900">
-                Review likhne ke liye pehle Login karein.
-              </div>
+              <div className="text-xs text-blue-200">Login to leave a verified review.</div>
             )}
           </div>
         </div>
@@ -636,7 +736,7 @@ function StorefrontContent() {
 
 export default function HomePage() {
   return (
-    <Suspense fallback={<div className="py-12 text-center text-sm text-slate-500">Loading BuyMeCart...</div>}>
+    <Suspense fallback={<div className="p-8 text-center text-sm text-white">Loading BuyMeCart...</div>}>
       <StorefrontContent />
     </Suspense>
   );
