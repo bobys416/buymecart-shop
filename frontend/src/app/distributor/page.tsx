@@ -13,13 +13,16 @@ import {
   PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Search,
   ShoppingBag,
   Sparkles,
   Tag,
+  Trash2,
   TrendingUp,
   Wallet,
+  X,
 } from "lucide-react";
 import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
@@ -43,6 +46,7 @@ interface GeneratedMedia {
 interface DistProduct {
   id: number;
   name: string;
+  description?: string;
   category_slug: string;
   base_cost: number;
   selling_price: number;
@@ -113,6 +117,7 @@ export default function DistributorPage() {
   const [media, setMedia] = useState<GeneratedMedia | null>(null);
   const [selectedMedia, setSelectedMedia] = useState<"promo_image" | "promo_gif" | "raw">("promo_image");
   const [studioTarget, setStudioTarget] = useState<{ file: File; product?: DistProduct } | null>(null);
+  const [editingProduct, setEditingProduct] = useState<DistProduct | null>(null);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -212,11 +217,28 @@ export default function DistributorPage() {
 
   const handleUpdatePriceOrStock = async (
     p: DistProduct,
-    patch: { base_cost?: number; stock_qty?: number; promo_image_url?: string; is_active?: boolean }
+    patch: {
+      name?: string;
+      description?: string;
+      category_slug?: string;
+      unit_label?: string;
+      base_cost?: number;
+      stock_qty?: number;
+      promo_image_url?: string;
+      is_active?: boolean;
+    }
   ) => {
     if (!token) return;
     await apiFetch(`/api/distributor/products/${p.id}`, { method: "PATCH", body: JSON.stringify(patch) }, token);
     setMsg(`Updated "${p.name}"`);
+    await loadData();
+  };
+
+  const handleDeleteProduct = async (p: DistProduct) => {
+    if (!token) return;
+    if (!window.confirm(`Delete "${p.name}" from your catalog?`)) return;
+    await apiFetch(`/api/distributor/products/${p.id}`, { method: "DELETE" }, token);
+    setMsg(`Deleted "${p.name}"`);
     await loadData();
   };
 
@@ -772,7 +794,7 @@ export default function DistributorPage() {
                               const val = Number(e.target.value);
                               if (val > 0 && val !== p.base_cost) handleUpdatePriceOrStock(p, { base_cost: val });
                             }}
-                            className="w-20 rounded-lg border border-slate-300 bg-white text-slate-900 px-2 py-1 font-bold text-white"
+                            className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold text-slate-900"
                           />
                         </td>
                         <td className="py-2.5 pr-3">
@@ -784,7 +806,7 @@ export default function DistributorPage() {
                                 const val = Number(e.target.value);
                                 if (val >= 0 && val !== p.stock_qty) handleUpdatePriceOrStock(p, { stock_qty: val });
                               }}
-                              className="w-16 rounded-lg border border-slate-300 bg-white text-slate-900 px-2 py-1 font-bold text-white"
+                              className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold text-slate-900"
                             />
                             <button
                               onClick={() => handleUpdatePriceOrStock(p, { stock_qty: p.stock_qty > 0 ? 0 : 25 })}
@@ -796,7 +818,7 @@ export default function DistributorPage() {
                             </button>
                           </div>
                         </td>
-                        <td className="py-2.5 pr-3 font-bold text-blue-700">{p.units_sold > 0 ? `${p.units_sold} sold` : "0"}</td>
+                        <td className="py-2.5 pr-3 font-bold text-emerald-300">{p.units_sold > 0 ? `${p.units_sold} sold` : "0"}</td>
                         <td className="py-2.5 flex flex-wrap gap-1.5">
                           <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${p.is_approved ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
                             {p.is_approved ? "Approved" : "Pending"}
@@ -804,10 +826,22 @@ export default function DistributorPage() {
                           <button
                             onClick={() => handleUpdatePriceOrStock(p, { is_active: !(p.is_active ?? true) })}
                             className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                              (p.is_active ?? true) ? "bg-blue-100 text-blue-800" : "bg-slate-200 text-blue-100"
+                              (p.is_active ?? true) ? "bg-blue-100 text-blue-800" : "bg-slate-600 text-white"
                             }`}
                           >
                             {(p.is_active ?? true) ? "Live" : "Hidden"}
+                          </button>
+                          <button
+                            onClick={() => setEditingProduct({ ...p })}
+                            className="inline-flex items-center gap-1 rounded-full bg-orange-500/90 px-2.5 py-0.5 text-[10px] font-bold text-white hover:bg-orange-600"
+                          >
+                            <Pencil className="h-3 w-3" /> Modify
+                          </button>
+                          <button
+                            onClick={() => handleDeleteProduct(p)}
+                            className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-700"
+                          >
+                            <Trash2 className="h-3 w-3" /> Delete
                           </button>
                         </td>
                       </tr>
@@ -832,23 +866,23 @@ export default function DistributorPage() {
                         Your Earning: <strong>₹{o.base_cost * o.quantity}</strong>
                         {o.payment_method ? ` · ${o.payment_method} (${o.payment_status})` : ""}
                       </div>
-                      <div className="rounded-xl bg-blue-50/80 px-3 py-2 text-[11px] text-slate-800 space-y-0.5">
+                      <div className="rounded-xl border border-orange-300/30 bg-[#0d1d3a] px-3 py-2 text-[11px] text-white space-y-0.5">
                         <div>
-                          <strong>Customer:</strong> {o.customer_name || "Customer"}{" "}
+                          <strong className="text-orange-300">Customer:</strong> {o.customer_name || "Customer"}{" "}
                           {o.customer_phone && (
-                            <a href={`tel:${o.customer_phone}`} className="ml-1 font-bold text-blue-700 hover:underline">
+                            <a href={`tel:${o.customer_phone}`} className="ml-1 font-bold text-orange-300 hover:underline">
                               ({o.customer_phone})
                             </a>
                           )}
-                          {o.customer_email && <span className="ml-1 text-blue-200/80">· {o.customer_email}</span>}
+                          {o.customer_email && <span className="ml-1 text-blue-200">· {o.customer_email}</span>}
                         </div>
                         {o.shipping_address && (
                           <div>
-                            <strong>Address:</strong> {o.shipping_address}
+                            <strong className="text-orange-300">Address:</strong> {o.shipping_address}
                           </div>
                         )}
                         {o.gift_note && (
-                          <div className="text-orange-700">
+                          <div className="text-amber-300">
                             <strong>Gift Note:</strong> {o.gift_note}
                           </div>
                         )}
@@ -911,6 +945,52 @@ export default function DistributorPage() {
             await uploadMediaFile(editedFile, target);
           }}
         />
+      )}
+
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await handleUpdatePriceOrStock(editingProduct, {
+                name: editingProduct.name,
+                description: editingProduct.description || "",
+                category_slug: editingProduct.category_slug,
+                unit_label: editingProduct.unit_label,
+                base_cost: Number(editingProduct.base_cost),
+                stock_qty: Number(editingProduct.stock_qty),
+              });
+              setEditingProduct(null);
+            }}
+            className="w-full max-w-md rounded-3xl border border-orange-300/30 bg-[#0d1f3f] p-5 text-white shadow-2xl space-y-3 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
+              <h3 className="text-sm font-extrabold">Modify Item #{editingProduct.id}</h3>
+              <button type="button" onClick={() => setEditingProduct(null)} className="rounded-lg bg-white/10 p-1 hover:bg-white/20">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input required value={editingProduct.name} onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })} placeholder="Item Name" className="w-full rounded-xl bg-white px-3 py-2 text-slate-900" />
+            <textarea rows={2} value={editingProduct.description || ""} onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })} placeholder="Description" className="w-full rounded-xl bg-white px-3 py-2 text-slate-900" />
+            <div className="grid grid-cols-2 gap-2">
+              <select value={editingProduct.category_slug} onChange={(e) => setEditingProduct({ ...editingProduct, category_slug: e.target.value })} className="rounded-xl bg-white px-3 py-2 text-slate-900">
+                <option value="sweets-snacks">Sweets &amp; Snacks</option>
+                <option value="pickles">Pickles</option>
+                <option value="gifts">Gifts</option>
+                <option value="toys">Toys</option>
+              </select>
+              <input required value={editingProduct.unit_label} onChange={(e) => setEditingProduct({ ...editingProduct, unit_label: e.target.value })} placeholder="Unit (e.g. 500g)" className="rounded-xl bg-white px-3 py-2 text-slate-900" />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input type="number" required value={editingProduct.base_cost} onChange={(e) => setEditingProduct({ ...editingProduct, base_cost: Number(e.target.value) })} placeholder="Base Cost ₹" className="rounded-xl bg-white px-3 py-2 text-slate-900" />
+              <input type="number" required value={editingProduct.stock_qty} onChange={(e) => setEditingProduct({ ...editingProduct, stock_qty: Number(e.target.value) })} placeholder="Stock Qty" className="rounded-xl bg-white px-3 py-2 text-slate-900" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingProduct(null)} className="rounded-xl bg-white/10 px-4 py-2 font-bold">Cancel</button>
+              <button type="submit" className="rounded-xl bg-orange-500 px-4 py-2 font-extrabold text-white shadow">Save Changes</button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

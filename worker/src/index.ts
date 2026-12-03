@@ -560,6 +560,7 @@ export default {
             rows.map((p) => ({
               id: p.id,
               name: p.name,
+              description: p.description || "",
               category_slug: p.category_slug,
               base_cost: p.base_cost,
               selling_price: p.selling_price,
@@ -608,7 +609,7 @@ export default {
           const prod = await env.DB.prepare("SELECT id FROM products WHERE id = ? AND distributor_id = ?").bind(prodId, dist.id).first();
           if (!prod) return err("Product not found", 404);
           const body = await parseJson<Record<string, unknown>>(request);
-          const allowed = ["base_cost", "stock_qty", "unit_label", "raw_image_url", "promo_image_url", "promo_gif_url", "is_active"];
+          const allowed = ["name", "description", "category_slug", "base_cost", "stock_qty", "unit_label", "raw_image_url", "promo_image_url", "promo_gif_url", "is_active"];
           const cols: string[] = [];
           const vals: unknown[] = [];
           for (const k of allowed) {
@@ -621,6 +622,17 @@ export default {
             await env.DB.prepare(`UPDATE products SET ${cols.join(", ")} WHERE id = ?`).bind(...vals, prodId).run();
           }
           return json({ id: prodId, updated: true });
+        }
+
+        if (distProdMatch && method === "DELETE") {
+          const prodId = Number(distProdMatch[1]);
+          const prod = await env.DB.prepare("SELECT id FROM products WHERE id = ? AND distributor_id = ?").bind(prodId, dist.id).first();
+          if (!prod) return err("Product not found", 404);
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM reviews WHERE product_id = ?").bind(prodId),
+            env.DB.prepare("DELETE FROM products WHERE id = ? AND distributor_id = ?").bind(prodId, dist.id),
+          ]);
+          return json({ id: prodId, deleted: true });
         }
 
         if (path === "/api/distributor/orders" && method === "GET") {
@@ -771,6 +783,38 @@ export default {
           return json(out);
         }
 
+        if (path === "/api/admin/customers" && method === "GET") {
+          const { results: custs } = await env.DB.prepare("SELECT * FROM users WHERE role = 'customer' ORDER BY id DESC").all<DbUser>();
+          const out = [];
+          for (const c of custs) {
+            const stats = await env.DB.prepare(
+              "SELECT COUNT(*) as cnt, COALESCE(SUM(total_amount), 0) as spent FROM orders WHERE customer_id = ?"
+            )
+              .bind(c.id)
+              .first<{ cnt: number; spent: number }>();
+            out.push({
+              id: c.id,
+              name: c.name,
+              email: c.email,
+              phone: c.phone,
+              is_verified: Boolean(c.is_verified),
+              is_active: Boolean(c.is_active),
+              created_at: c.created_at,
+              order_count: Number(stats?.cnt || 0),
+              total_spent: Math.round(Number(stats?.spent || 0) * 100) / 100,
+            });
+          }
+          return json(out);
+        }
+
+        const userStatusMatch = path.match(/^\/api\/admin\/users\/(\d+)\/status$/);
+        if (userStatusMatch && method === "PATCH") {
+          const userId = Number(userStatusMatch[1]);
+          const body = await parseJson<{ is_active: boolean }>(request);
+          await env.DB.prepare("UPDATE users SET is_active = ? WHERE id = ?").bind(body.is_active ? 1 : 0, userId).run();
+          return json({ id: userId, is_active: Boolean(body.is_active) });
+        }
+
         if (path === "/api/admin/distributors" && method === "POST") {
           const body = await parseJson<{
             name: string;
@@ -801,6 +845,7 @@ export default {
             items.map((p) => ({
               id: p.id,
               name: p.name,
+              description: p.description || "",
               category_slug: p.category_slug,
               internal_partner: lookup.get(Number(p.distributor_id)) || "Partner",
               base_cost: p.base_cost,
@@ -836,7 +881,7 @@ export default {
           const prod = await env.DB.prepare("SELECT id FROM products WHERE id = ?").bind(prodId).first();
           if (!prod) return err("Product not found", 404);
           const body = await parseJson<Record<string, unknown>>(request);
-          const allowed = ["base_cost", "selling_price", "stock_qty", "is_approved", "is_active", "unit_label"];
+          const allowed = ["name", "description", "category_slug", "base_cost", "selling_price", "stock_qty", "is_approved", "is_active", "unit_label"];
           const cols: string[] = [];
           const vals: unknown[] = [];
           for (const k of allowed) {
@@ -852,6 +897,17 @@ export default {
             .bind(prodId)
             .first<{ id: number; selling_price: number; is_approved: number }>();
           return json({ id: updated?.id, selling_price: updated?.selling_price, is_approved: Boolean(updated?.is_approved) });
+        }
+
+        if (adminProdMatch && method === "DELETE") {
+          const prodId = Number(adminProdMatch[1]);
+          const prod = await env.DB.prepare("SELECT id FROM products WHERE id = ?").bind(prodId).first();
+          if (!prod) return err("Product not found", 404);
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM reviews WHERE product_id = ?").bind(prodId),
+            env.DB.prepare("DELETE FROM products WHERE id = ?").bind(prodId),
+          ]);
+          return json({ id: prodId, deleted: true });
         }
 
         if (path === "/api/admin/orders" && method === "GET") {

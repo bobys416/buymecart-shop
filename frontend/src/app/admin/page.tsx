@@ -14,12 +14,15 @@ import {
   PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Search,
   ShoppingBag,
+  Trash2,
   TrendingUp,
   Users,
   Wallet,
+  X,
 } from "lucide-react";
 import { API_BASE, apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
@@ -72,6 +75,7 @@ interface AdminOrder {
 interface AdminProduct {
   id: number;
   name: string;
+  description?: string;
   category_slug: string;
   internal_partner: string;
   base_cost: number;
@@ -89,9 +93,23 @@ interface AdminDistributor {
   email: string;
   phone?: string;
   internal_partner_name: string;
+  is_verified?: boolean;
+  is_active?: boolean;
   total_earned: number;
   total_paid: number;
   pending_balance: number;
+}
+
+interface AdminCustomer {
+  id: number;
+  name: string;
+  email: string;
+  phone?: string | null;
+  is_verified: boolean;
+  is_active: boolean;
+  created_at: string;
+  order_count: number;
+  total_spent: number;
 }
 
 type AdminTab = "overview" | "orders" | "catalog" | "distributors" | "settings";
@@ -103,6 +121,8 @@ export default function AdminPage() {
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [distributors, setDistributors] = useState<AdminDistributor[]>([]);
+  const [customers, setCustomers] = useState<AdminCustomer[]>([]);
+  const [editingProduct, setEditingProduct] = useState<AdminProduct | null>(null);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -152,17 +172,19 @@ export default function AdminPage() {
 
   const loadAll = async () => {
     if (!token) return;
-    const [ov, ord, pr, ds, al] = await Promise.all([
+    const [ov, ord, pr, ds, cs, al] = await Promise.all([
       apiFetch<Overview>("/api/admin/overview", {}, token),
       apiFetch<AdminOrder[]>("/api/admin/orders", {}, token),
       apiFetch<AdminProduct[]>("/api/admin/products", {}, token),
       apiFetch<AdminDistributor[]>("/api/admin/distributors", {}, token),
+      apiFetch<AdminCustomer[]>("/api/admin/customers", {}, token),
       apiFetch<{ unread_count: number; alerts: AlertItem[] }>("/api/admin/alerts", {}, token),
     ]);
     setOverview(ov);
     setOrders(ord);
     setProducts(pr);
     setDistributors(ds);
+    setCustomers(cs);
     if (!newItemDist && ds.length > 0) setNewItemDist(String(ds[0].id));
     setAlerts(al.alerts);
     setUnreadAlerts(al.unread_count);
@@ -250,6 +272,24 @@ export default function AdminPage() {
     await handleUpdateProduct(p, {
       promo_image_url: media.promo_image_url,
     });
+  };
+
+  const handleDeleteProduct = async (p: AdminProduct) => {
+    if (!token) return;
+    if (!window.confirm(`Delete "${p.name}" permanently from BuyMeCart?`)) return;
+    await apiFetch(`/api/admin/products/${p.id}`, { method: "DELETE" }, token);
+    setStatusMsg(`Deleted "${p.name}"`);
+    await loadAll();
+  };
+
+  const handleToggleUserStatus = async (userId: number, currentActive: boolean, label: string) => {
+    if (!token) return;
+    await apiFetch(`/api/admin/users/${userId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ is_active: !currentActive }),
+    }, token);
+    setStatusMsg(`${label} is now ${!currentActive ? "Active" : "Disabled"}`);
+    await loadAll();
   };
 
   const handleRowImageUpload = async (p: AdminProduct, file: File) => {
@@ -796,7 +836,7 @@ export default function AdminPage() {
                       <div className="font-extrabold text-white">
                         Order #{o.id} · {o.customer_name}{" "}
                         {o.customer_phone && (
-                          <a href={`tel:${o.customer_phone}`} className="text-blue-700 hover:underline">
+                          <a href={`tel:${o.customer_phone}`} className="text-orange-300 hover:underline">
                             ({o.customer_phone})
                           </a>
                         )}{" "}
@@ -822,14 +862,14 @@ export default function AdminPage() {
                       </div>
                     </div>
                     {o.shipping_address && (
-                      <div className="rounded-xl bg-slate-50 px-3 py-1.5 text-[11px] text-blue-100">
-                        <strong>Delivery Address:</strong> {o.shipping_address}
+                      <div className="rounded-xl border border-orange-300/30 bg-[#0d1d3a] px-3 py-2 text-xs text-white">
+                        <strong className="text-orange-300">Delivery Address:</strong> {o.shipping_address}
                         {o.gift_note ? ` · Gift Note: "${o.gift_note}"` : ""}
                       </div>
                     )}
                     <div className="flex flex-wrap gap-2">
                       {o.items.map((it, idx) => (
-                        <span key={idx} className="rounded-lg bg-slate-50 px-2.5 py-1 border border-slate-200 font-semibold text-blue-100">
+                        <span key={idx} className="rounded-lg border border-blue-300/25 bg-[#0d1d3a] px-2.5 py-1 font-semibold text-blue-100">
                           {it.product_name} ({it.unit_label}) × {it.quantity} — {it.fulfillment_status}
                         </span>
                       ))}
@@ -923,7 +963,7 @@ export default function AdminPage() {
                             </div>
                           </td>
                           <td className="py-2.5 pr-3 text-blue-100">{p.internal_partner}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-slate-800">₹{p.base_cost}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-blue-200">₹{p.base_cost}</td>
                           <td className="py-2.5 pr-3">
                             <input
                               type="number"
@@ -932,7 +972,7 @@ export default function AdminPage() {
                                 const val = Number(e.target.value);
                                 if (val > 0 && val !== p.selling_price) handleUpdateProduct(p, { selling_price: val });
                               }}
-                              className="w-20 rounded-lg border border-slate-300 bg-white text-slate-900 px-2 py-1 font-bold text-white"
+                              className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold text-slate-900"
                             />
                           </td>
                           <td className="py-2.5 pr-3">
@@ -957,10 +997,22 @@ export default function AdminPage() {
                             <button
                               onClick={() => handleUpdateProduct(p, { is_active: !(p.is_active ?? true) })}
                               className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                                (p.is_active ?? true) ? "bg-blue-100 text-blue-800" : "bg-slate-200 text-blue-100"
+                                (p.is_active ?? true) ? "bg-blue-100 text-blue-800" : "bg-slate-600 text-white"
                               }`}
                             >
                               {(p.is_active ?? true) ? "Live" : "Hidden"}
+                            </button>
+                            <button
+                              onClick={() => setEditingProduct({ ...p })}
+                              className="inline-flex items-center gap-1 rounded-full bg-orange-500/90 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-orange-600"
+                            >
+                              <Pencil className="h-3 w-3" /> Modify
+                            </button>
+                            <button
+                              onClick={() => handleDeleteProduct(p)}
+                              className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700"
+                            >
+                              <Trash2 className="h-3 w-3" /> Delete
                             </button>
                           </td>
                         </tr>
@@ -973,62 +1025,121 @@ export default function AdminPage() {
           )}
 
           {tab === "distributors" && (
-            <section className="grid gap-5 md:grid-cols-3">
-              <form onSubmit={handleAddDistributor} className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-5 shadow-lg backdrop-blur-2xl space-y-3">
-                <div className="flex items-center gap-2 text-sm font-extrabold text-white">
-                  <Plus className="h-4 w-4 text-orange-500" /> Add Distributor
-                </div>
-                <input required value={distName} onChange={(e) => setDistName(e.target.value)} placeholder="Contact Name" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs text-white" />
-                <input required value={distPartner} onChange={(e) => setDistPartner(e.target.value)} placeholder="Internal Store Name (Hidden)" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs text-white" />
-                <input type="email" required value={distEmail} onChange={(e) => setDistEmail(e.target.value)} placeholder="Partner Email" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs text-white" />
-                <input type="password" required value={distPass} onChange={(e) => setDistPass(e.target.value)} placeholder="Password" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs text-white" />
-                <button className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white shadow">Create Distributor</button>
-              </form>
+            <div className="space-y-5">
+              <section className="grid gap-5 md:grid-cols-3">
+                <form onSubmit={handleAddDistributor} className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-5 shadow-lg backdrop-blur-2xl space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                    <Plus className="h-4 w-4 text-orange-500" /> Add Distributor
+                  </div>
+                  <input required value={distName} onChange={(e) => setDistName(e.target.value)} placeholder="Contact Name" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs" />
+                  <input required value={distPartner} onChange={(e) => setDistPartner(e.target.value)} placeholder="Internal Store Name (Hidden)" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs" />
+                  <input type="email" required value={distEmail} onChange={(e) => setDistEmail(e.target.value)} placeholder="Partner Email" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs" />
+                  <input type="password" required value={distPass} onChange={(e) => setDistPass(e.target.value)} placeholder="Password" className="w-full rounded-xl border border-slate-300 bg-white text-slate-900 px-3 py-2 text-xs" />
+                  <button className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white shadow">Create Distributor</button>
+                </form>
 
-              <div className="md:col-span-2 rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-5 shadow-lg backdrop-blur-2xl space-y-3">
-                <div className="flex items-center gap-2 text-sm font-extrabold text-white">
-                  <Users className="h-4 w-4 text-blue-700" /> Distributor Payouts &amp; Balances
-                </div>
-                <div className="space-y-2">
-                  {distributors.map((d) => (
-                    <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#17315e]/85 text-white px-4 py-3 text-xs shadow-sm">
-                      <div>
-                        <div className="font-bold text-white">
-                          {d.name} <span className="text-blue-200">({d.internal_partner_name})</span>
-                        </div>
-                        <div className="text-blue-200">
-                          Earned: ₹{d.total_earned} · Paid: ₹{d.total_paid} · Pending: ₹{d.pending_balance}
-                          {d.phone && (
-                            <a href={`tel:${d.phone}`} className="ml-2 font-bold text-blue-700 hover:underline">
-                              · Call {d.phone}
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={async () => {
-                            if (!token) return;
-                            await apiFetch("/api/ratings/user", { method: "POST", body: JSON.stringify({ target_user_id: d.id, rating: 5, comment: "Reliable partner" }) }, token);
-                            setStatusMsg(`Rated ${d.name} 5★`);
-                          }}
-                          className="rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-white shadow"
-                        >
-                          Rate 5★
-                        </button>
-                        <button
-                          disabled={d.pending_balance <= 0}
-                          onClick={() => handlePayDistributor(d)}
-                          className="flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow disabled:opacity-40"
-                        >
-                          <Wallet className="h-3.5 w-3.5" /> Pay ₹{d.pending_balance}
-                        </button>
-                      </div>
+                <div className="md:col-span-2 rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-5 shadow-lg backdrop-blur-2xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                      <Users className="h-4 w-4 text-orange-400" /> All Distributors ({distributors.length})
                     </div>
-                  ))}
+                  </div>
+                  <div className="space-y-2">
+                    {distributors.map((d) => (
+                      <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#17315e]/85 text-white px-4 py-3 text-xs shadow-sm">
+                        <div>
+                          <div className="font-bold text-white">
+                            {d.name} <span className="text-orange-300">({d.internal_partner_name})</span>
+                          </div>
+                          <div className="text-blue-200 text-[11px]">
+                            {d.email}
+                            {d.phone && (
+                              <a href={`tel:${d.phone}`} className="ml-2 font-bold text-orange-300 hover:underline">
+                                · {d.phone}
+                              </a>
+                            )}
+                          </div>
+                          <div className="text-blue-100 text-[11px] mt-0.5">
+                            Earned: ₹{d.total_earned} · Paid: ₹{d.total_paid} · Pending: ₹{d.pending_balance}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleToggleUserStatus(d.id, d.is_active ?? true, d.name)}
+                            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${(d.is_active ?? true) ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}`}
+                          >
+                            {(d.is_active ?? true) ? "Active" : "Disabled"}
+                          </button>
+                          <button
+                            onClick={async () => {
+                              if (!token) return;
+                              await apiFetch("/api/ratings/user", { method: "POST", body: JSON.stringify({ target_user_id: d.id, rating: 5, comment: "Reliable partner" }) }, token);
+                              setStatusMsg(`Rated ${d.name} 5★`);
+                            }}
+                            className="rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-white shadow"
+                          >
+                            Rate 5★
+                          </button>
+                          <button
+                            disabled={d.pending_balance <= 0}
+                            onClick={() => handlePayDistributor(d)}
+                            className="flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow disabled:opacity-40"
+                          >
+                            <Wallet className="h-3.5 w-3.5" /> Pay ₹{d.pending_balance}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </section>
+              </section>
+
+              <section className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-5 shadow-lg backdrop-blur-2xl space-y-3">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                  <Users className="h-4 w-4 text-blue-400" /> All Registered Customers ({customers.length})
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs text-white">
+                    <thead>
+                      <tr className="border-b border-white/15 text-blue-200">
+                        <th className="py-2 pr-3">Name</th>
+                        <th className="py-2 pr-3">Email &amp; Phone</th>
+                        <th className="py-2 pr-3">Orders</th>
+                        <th className="py-2 pr-3">Total Spent</th>
+                        <th className="py-2 pr-3">Verified</th>
+                        <th className="py-2">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      {customers.map((c) => (
+                        <tr key={c.id}>
+                          <td className="py-2.5 pr-3 font-bold text-white">{c.name}</td>
+                          <td className="py-2.5 pr-3 text-blue-200">
+                            <div>{c.email}</div>
+                            {c.phone && <div className="text-[11px] text-orange-300">{c.phone}</div>}
+                          </td>
+                          <td className="py-2.5 pr-3 font-bold">{c.order_count}</td>
+                          <td className="py-2.5 pr-3 font-bold text-emerald-300">₹{c.total_spent}</td>
+                          <td className="py-2.5 pr-3">
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${c.is_verified ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
+                              {c.is_verified ? "Verified" : "Pending"}
+                            </span>
+                          </td>
+                          <td className="py-2.5">
+                            <button
+                              onClick={() => handleToggleUserStatus(c.id, c.is_active, c.name)}
+                              className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${c.is_active ? "bg-blue-500/25 text-blue-200" : "bg-rose-500/25 text-rose-200"}`}
+                            >
+                              {c.is_active ? "Active" : "Disabled"}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
           )}
 
           {tab === "settings" && (
@@ -1084,6 +1195,54 @@ export default function AdminPage() {
             await uploadRowMedia(prod, editedFile);
           }}
         />
+      )}
+
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await handleUpdateProduct(editingProduct, {
+                name: editingProduct.name,
+                description: editingProduct.description || "",
+                category_slug: editingProduct.category_slug,
+                unit_label: editingProduct.unit_label,
+                base_cost: Number(editingProduct.base_cost),
+                selling_price: Number(editingProduct.selling_price),
+                stock_qty: Number(editingProduct.stock_qty),
+              } as Partial<AdminProduct>);
+              setEditingProduct(null);
+            }}
+            className="w-full max-w-md rounded-3xl border border-orange-300/30 bg-[#0d1f3f] p-5 text-white shadow-2xl space-y-3 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
+              <h3 className="text-sm font-extrabold">Modify Item #{editingProduct.id}</h3>
+              <button type="button" onClick={() => setEditingProduct(null)} className="rounded-lg bg-white/10 p-1 hover:bg-white/20">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input required value={editingProduct.name} onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })} placeholder="Item Name" className="w-full rounded-xl bg-white px-3 py-2 text-slate-900" />
+            <textarea rows={2} value={editingProduct.description || ""} onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })} placeholder="Description" className="w-full rounded-xl bg-white px-3 py-2 text-slate-900" />
+            <div className="grid grid-cols-2 gap-2">
+              <select value={editingProduct.category_slug} onChange={(e) => setEditingProduct({ ...editingProduct, category_slug: e.target.value })} className="rounded-xl bg-white px-3 py-2 text-slate-900">
+                <option value="sweets-snacks">Sweets &amp; Snacks</option>
+                <option value="pickles">Pickles</option>
+                <option value="gifts">Gifts</option>
+                <option value="toys">Toys</option>
+              </select>
+              <input required value={editingProduct.unit_label} onChange={(e) => setEditingProduct({ ...editingProduct, unit_label: e.target.value })} placeholder="Unit (e.g. 500g)" className="rounded-xl bg-white px-3 py-2 text-slate-900" />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <input type="number" required value={editingProduct.base_cost} onChange={(e) => setEditingProduct({ ...editingProduct, base_cost: Number(e.target.value) })} placeholder="Base ₹" className="rounded-xl bg-white px-3 py-2 text-slate-900" />
+              <input type="number" required value={editingProduct.selling_price} onChange={(e) => setEditingProduct({ ...editingProduct, selling_price: Number(e.target.value) })} placeholder="Sell ₹" className="rounded-xl bg-white px-3 py-2 text-slate-900" />
+              <input type="number" required value={editingProduct.stock_qty} onChange={(e) => setEditingProduct({ ...editingProduct, stock_qty: Number(e.target.value) })} placeholder="Stock" className="rounded-xl bg-white px-3 py-2 text-slate-900" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingProduct(null)} className="rounded-xl bg-white/10 px-4 py-2 font-bold">Cancel</button>
+              <button type="submit" className="rounded-xl bg-orange-500 px-4 py-2 font-extrabold text-white shadow">Save Changes</button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );
