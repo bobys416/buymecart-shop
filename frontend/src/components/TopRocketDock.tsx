@@ -41,7 +41,7 @@ export function TopRocketDock() {
           <img
             src="/buymecart-logo.jpg"
             alt="BuyMeCart"
-            className="h-10 w-auto rounded-xl bg-white/95 px-2 py-0.5 object-contain shadow-md ring-1 ring-orange-400/50 transition-transform duration-200 group-hover:scale-105 sm:h-12"
+            className="h-12 w-auto rounded-xl bg-white/95 px-2.5 py-0.5 object-contain shadow-md ring-1 ring-orange-400/50 transition-transform duration-200 group-hover:scale-105 sm:h-14"
           />
         </Link>
 

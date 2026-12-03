@@ -73,7 +73,7 @@ const POLICY_COPY: Record<string, { title: string; body: string }> = {
   },
   contact: {
     title: "Contact & Support",
-    body: "Email: info@buymecart.in | Phone: +91 8953241907 (Mon–Sat, 9 AM – 8 PM IST) | Hubs: Gorakhpur & Lucknow, Uttar Pradesh.",
+    body: "Email: info@buymecart.in (Mon–Sat, 9 AM – 8 PM IST) | Hubs: Gorakhpur & Lucknow, Uttar Pradesh.",
   },
   refund: {
     title: "No Return Policy",
@@ -671,9 +671,6 @@ function StorefrontContent() {
             <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Support</div>
             <a href="mailto:info@buymecart.in" className="block font-bold text-orange-300 hover:underline">
               info@buymecart.in
-            </a>
-            <a href="tel:+918953241907" className="block font-bold text-emerald-300 hover:underline">
-              +91 89532 41907
             </a>
           </div>
         </div>

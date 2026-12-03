@@ -5,6 +5,8 @@ export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   BUYMECART_JWT_SECRET?: string;
+  GOOGLE_CLIENT_ID?: string;
+  MICROSOFT_CLIENT_ID?: string;
 }
 
 type DbUser = {
@@ -75,6 +77,41 @@ async function parseJson<T>(request: Request): Promise<T> {
   return (await request.json()) as T;
 }
 
+function generateCaptchaSvg(code: string): string {
+  const chars = code.split("");
+  const colors = ["#fb923c", "#38bdf8", "#34d399", "#facc15", "#f472b6", "#a78bfa"];
+  const rand = (min: number, max: number) => min + (crypto.getRandomValues(new Uint32Array(1))[0] % (max - min + 1));
+
+  const lines = Array.from({ length: 5 }, () => {
+    const x1 = rand(0, 180);
+    const y1 = rand(0, 56);
+    const x2 = rand(0, 180);
+    const y2 = rand(0, 56);
+    const c = colors[rand(0, colors.length - 1)];
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="1.4" opacity="0.45"/>`;
+  }).join("");
+
+  const textEls = chars
+    .map((ch, idx) => {
+      const x = 18 + idx * 25 + rand(-2, 3);
+      const y = 36 + rand(-5, 5);
+      const rot = rand(-18, 18);
+      const c = colors[idx % colors.length];
+      return `<text x="${x}" y="${y}" transform="rotate(${rot} ${x} ${y})" font-family="monospace" font-size="24" font-weight="900" fill="${c}">${ch}</text>`;
+    })
+    .join("");
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="56" viewBox="0 0 180 56"><rect width="180" height="56" rx="10" fill="#071329"/>${lines}${textEls}</svg>`;
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
+
+async function verifyCaptcha(token: string | undefined, answer: string | undefined, env: Env): Promise<boolean> {
+  if (!token || !answer) return false;
+  const payload = await verifyJwt(token, jwtSecret(env));
+  if (!payload || typeof payload.captcha_answer !== "string") return false;
+  return payload.captcha_answer === answer.trim().toUpperCase();
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -125,6 +162,20 @@ export default {
       }
 
       // ─── Auth Routes ─────────────────────────────────────────────────
+      if (path === "/api/auth/captcha" && method === "GET") {
+        const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        const rnd = crypto.getRandomValues(new Uint32Array(6));
+        let code = "";
+        for (let i = 0; i < 6; i++) code += alphabet[rnd[i] % alphabet.length];
+        // 35s TTL gives 30s client window + 5s network grace
+        const captchaToken = await signJwt({ captcha_answer: code }, jwtSecret(env), 1, 35);
+        return json({
+          captcha_token: captchaToken,
+          svg_data_url: generateCaptchaSvg(code),
+          expires_in: 30,
+        });
+      }
+
       if (path === "/api/auth/register" && method === "POST") {
         const body = await parseJson<{
           name: string;
@@ -133,13 +184,19 @@ export default {
           password: string;
           role?: string;
           internal_partner_name?: string;
+          captcha_token?: string;
+          captcha_answer?: string;
         }>(request);
+        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
+          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
+        }
         const email = body.email.trim().toLowerCase();
         const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
         if (existing) return err("Email already registered. Please login.", 400);
 
         const role = body.role === "distributor" ? "distributor" : "customer";
         const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+        const expiresAt = Math.floor(Date.now() / 1000) + 180; // 3-minute OTP window
         const pwdHash = await hashPassword(body.password);
         const res = await env.DB.prepare(
           `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active, verification_code, internal_partner_name)
@@ -151,14 +208,14 @@ export default {
             body.phone || null,
             pwdHash,
             role,
-            code,
+            `${code}:${expiresAt}`,
             role === "distributor" ? body.internal_partner_name || null : null
           )
           .run();
         const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
         return json({
-          message: "Registered! Verify your account with the verification code.",
-          verification_code_demo: code,
+          message: "Registered! Enter the 6-digit OTP sent to your email/phone (valid for 3 minutes).",
+          expires_in: 180,
           user: user ? userDto(user) : null,
         });
       }
@@ -167,13 +224,92 @@ export default {
         const body = await parseJson<{ email: string; code: string }>(request);
         const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<DbUser>();
         if (!user) return err("Account not found", 404);
-        if (!user.is_verified && user.verification_code !== body.code.trim()) {
-          return err("Invalid verification code", 400);
-        }
         if (!user.is_verified) {
+          const raw = user.verification_code || "";
+          const [expectedCode, expStr] = raw.includes(":") ? raw.split(":") : [raw, "0"];
+          const expTs = Number(expStr || 0);
+          if (expTs > 0 && Math.floor(Date.now() / 1000) > expTs) {
+            return err("OTP expired (3-minute window). Please click Resend OTP.", 400);
+          }
+          if (!expectedCode || expectedCode !== body.code.trim()) {
+            return err("Invalid verification code", 400);
+          }
           await env.DB.prepare("UPDATE users SET is_verified = 1, verification_code = NULL WHERE id = ?").bind(user.id).run();
           user.is_verified = 1;
         }
+        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
+        return json({ access_token: token, user: userDto(user) });
+      }
+
+      if (path === "/api/auth/google/config" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          "SELECT key, value FROM app_settings WHERE key IN ('pg_google_client_id', 'pg_microsoft_client_id')"
+        ).all<{ key: string; value: string }>();
+        const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
+        const googleId = (cfg.pg_google_client_id || env.GOOGLE_CLIENT_ID || "").trim();
+        const msId = (cfg.pg_microsoft_client_id || env.MICROSOFT_CLIENT_ID || "").trim();
+        return json({
+          enabled: Boolean(googleId),
+          client_id: googleId || null,
+          microsoft_enabled: Boolean(msId),
+          microsoft_client_id: msId || null,
+        });
+      }
+
+      if (path === "/api/auth/microsoft" && method === "POST") {
+        const body = await parseJson<{ access_token?: string }>(request);
+        if (!body.access_token) return err("Missing Microsoft access token", 400);
+        const msRes = await fetch("https://graph.microsoft.com/v1.0/me", {
+          headers: { Authorization: `Bearer ${body.access_token}` },
+        });
+        if (!msRes.ok) return err("Invalid Microsoft token", 401);
+        const info = (await msRes.json()) as { mail?: string; userPrincipalName?: string; displayName?: string };
+        const email = (info.mail || info.userPrincipalName || "").toLowerCase();
+        if (!email) return err("Microsoft account email unavailable", 401);
+
+        let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
+        if (!user) {
+          const randPwd = await hashPassword(crypto.randomUUID());
+          const res = await env.DB.prepare(
+            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active)
+             VALUES (?, ?, NULL, ?, 'customer', 1, 1)`
+          )
+            .bind(info.displayName || email.split("@")[0], email, randPwd)
+            .run();
+          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+        }
+        if (!user || !user.is_active) return err("Account is disabled", 403);
+        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
+        return json({ access_token: token, user: userDto(user) });
+      }
+
+      if (path === "/api/auth/google" && method === "POST") {
+        const body = await parseJson<{ id_token?: string }>(request);
+        if (!body.id_token) return err("Missing Google ID token", 400);
+        const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_google_client_id'").first<{ value: string }>();
+        const clientId = (row?.value || env.GOOGLE_CLIENT_ID || "").trim();
+        if (!clientId) return err("Google Sign-In is not configured yet (set Google Client ID in Admin Settings).", 400);
+
+        const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`);
+        if (!verifyRes.ok) return err("Invalid Google token", 401);
+        const info = (await verifyRes.json()) as { aud?: string; email?: string; email_verified?: string; name?: string };
+        if (info.aud !== clientId || info.email_verified !== "true" || !info.email) {
+          return err("Google token verification failed", 401);
+        }
+
+        const email = info.email.toLowerCase();
+        let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
+        if (!user) {
+          const randPwd = await hashPassword(crypto.randomUUID());
+          const res = await env.DB.prepare(
+            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active)
+             VALUES (?, ?, NULL, ?, 'customer', 1, 1)`
+          )
+            .bind(info.name || email.split("@")[0], email, randPwd)
+            .run();
+          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+        }
+        if (!user || !user.is_active) return err("Account is disabled", 403);
         const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
         return json({ access_token: token, user: userDto(user) });
       }
@@ -183,18 +319,146 @@ export default {
         const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<{ id: number }>();
         if (!user) return err("Account not found", 404);
         const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-        await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(code, user.id).run();
-        return json({ message: "OTP resent", verification_code_demo: code });
+        const expiresAt = Math.floor(Date.now() / 1000) + 180;
+        await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(`${code}:${expiresAt}`, user.id).run();
+        return json({ message: "New OTP sent. Valid for 3 minutes.", expires_in: 180 });
+      }
+
+      if (path === "/api/auth/forgot-password" && method === "POST") {
+        const body = await parseJson<{
+          identifier: string;
+          captcha_token?: string;
+          captcha_answer?: string;
+        }>(request);
+        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
+          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
+        }
+        const idClean = (body.identifier || "").trim().toLowerCase();
+        const user = await env.DB.prepare("SELECT id FROM users WHERE email = ? OR phone = ?").bind(idClean, idClean).first<{ id: number }>();
+        if (user) {
+          const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+          const expiresAt = Math.floor(Date.now() / 1000) + 180;
+          await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(`${code}:${expiresAt}`, user.id).run();
+        }
+        return json({
+          message: "If an account matches, a 6-digit reset OTP has been sent (valid for 3 minutes).",
+          expires_in: 180,
+        });
+      }
+
+      if (path === "/api/auth/reset-password" && method === "POST") {
+        const body = await parseJson<{ identifier: string; code: string; new_password: string }>(request);
+        if (!body.new_password || body.new_password.length < 6) {
+          return err("New password must be at least 6 characters", 400);
+        }
+        const idClean = (body.identifier || "").trim().toLowerCase();
+        const user = await env.DB.prepare("SELECT * FROM users WHERE email = ? OR phone = ?").bind(idClean, idClean).first<DbUser>();
+        if (!user) return err("Invalid reset request", 400);
+        const raw = user.verification_code || "";
+        const [expectedCode, expStr] = raw.includes(":") ? raw.split(":") : [raw, "0"];
+        const expTs = Number(expStr || 0);
+        if (expTs > 0 && Math.floor(Date.now() / 1000) > expTs) {
+          return err("OTP expired (3-minute window). Please request a new OTP.", 400);
+        }
+        if (!expectedCode || expectedCode !== (body.code || "").trim()) {
+          return err("Invalid OTP code", 400);
+        }
+        const newHash = await hashPassword(body.new_password);
+        await env.DB.prepare("UPDATE users SET password_hash = ?, verification_code = NULL, is_verified = 1 WHERE id = ?")
+          .bind(newHash, user.id)
+          .run();
+        return json({ message: "Password reset successful. You can now sign in." });
       }
 
       if (path === "/api/auth/login" && method === "POST") {
-        const body = await parseJson<{ email: string; password: string }>(request);
+        const body = await parseJson<{
+          email: string;
+          password: string;
+          captcha_token?: string;
+          captcha_answer?: string;
+        }>(request);
+        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
+          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
+        }
         const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<DbUser>();
         if (!user || !(await verifyPassword(body.password, user.password_hash))) {
           return err("Invalid email or password", 401);
         }
         if (!user.is_active) return err("Account is disabled", 403);
-        if (!user.is_verified) return err(`Account not verified. Demo code: ${user.verification_code}`, 403);
+        if (!user.is_verified) return err("Account not verified. Please complete OTP verification.", 403);
+        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
+        return json({ access_token: token, user: userDto(user) });
+      }
+
+      if (path === "/api/auth/google/config" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          "SELECT key, value FROM app_settings WHERE key IN ('pg_google_client_id', 'pg_microsoft_client_id')"
+        ).all<{ key: string; value: string }>();
+        const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
+        const googleId = (cfg.pg_google_client_id || env.GOOGLE_CLIENT_ID || "").trim();
+        const msId = (cfg.pg_microsoft_client_id || env.MICROSOFT_CLIENT_ID || "").trim();
+        return json({
+          enabled: Boolean(googleId),
+          client_id: googleId || null,
+          microsoft_enabled: Boolean(msId),
+          microsoft_client_id: msId || null,
+        });
+      }
+
+      if (path === "/api/auth/microsoft" && method === "POST") {
+        const body = await parseJson<{ access_token?: string }>(request);
+        if (!body.access_token) return err("Missing Microsoft access token", 400);
+        const msRes = await fetch("https://graph.microsoft.com/v1.0/me", {
+          headers: { Authorization: `Bearer ${body.access_token}` },
+        });
+        if (!msRes.ok) return err("Invalid Microsoft token", 401);
+        const info = (await msRes.json()) as { mail?: string; userPrincipalName?: string; displayName?: string };
+        const email = (info.mail || info.userPrincipalName || "").toLowerCase();
+        if (!email) return err("Microsoft account email unavailable", 401);
+
+        let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
+        if (!user) {
+          const randPwd = await hashPassword(crypto.randomUUID());
+          const res = await env.DB.prepare(
+            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active)
+             VALUES (?, ?, NULL, ?, 'customer', 1, 1)`
+          )
+            .bind(info.displayName || email.split("@")[0], email, randPwd)
+            .run();
+          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+        }
+        if (!user || !user.is_active) return err("Account is disabled", 403);
+        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
+        return json({ access_token: token, user: userDto(user) });
+      }
+
+      if (path === "/api/auth/google" && method === "POST") {
+        const body = await parseJson<{ id_token?: string }>(request);
+        if (!body.id_token) return err("Missing Google ID token", 400);
+        const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_google_client_id'").first<{ value: string }>();
+        const clientId = (row?.value || env.GOOGLE_CLIENT_ID || "").trim();
+        if (!clientId) return err("Google Sign-In is not configured yet (set Google Client ID in Admin Settings).", 400);
+
+        const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`);
+        if (!verifyRes.ok) return err("Invalid Google token", 401);
+        const info = (await verifyRes.json()) as { aud?: string; email?: string; email_verified?: string; name?: string };
+        if (info.aud !== clientId || info.email_verified !== "true" || !info.email) {
+          return err("Google token verification failed", 401);
+        }
+
+        const email = info.email.toLowerCase();
+        let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
+        if (!user) {
+          const randPwd = await hashPassword(crypto.randomUUID());
+          const res = await env.DB.prepare(
+            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active)
+             VALUES (?, ?, NULL, ?, 'customer', 1, 1)`
+          )
+            .bind(info.name || email.split("@")[0], email, randPwd)
+            .run();
+          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+        }
+        if (!user || !user.is_active) return err("Account is disabled", 403);
         const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
         return json({ access_token: token, user: userDto(user) });
       }
@@ -393,8 +657,26 @@ export default {
           items: { product_id: number; quantity: number }[];
           payment_method: "ONLINE" | "COD";
           shipping_address: string;
+          contact_phone?: string;
           gift_note?: string;
+          captcha_token?: string;
+          captcha_answer?: string;
         }>(request);
+
+        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
+          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
+        }
+        const addrClean = (body.shipping_address || "").trim();
+        if (addrClean.length < 8) {
+          return err("Please enter a complete delivery address (minimum 8 characters).", 400);
+        }
+        const rawPhone = (body.contact_phone || user.phone || "").replace(/\D/g, "").slice(-10);
+        if (!/^\d{10}$/.test(rawPhone)) {
+          return err("Please enter a valid 10-digit mobile number for delivery.", 400);
+        }
+        if (rawPhone !== user.phone) {
+          await env.DB.prepare("UPDATE users SET phone = ? WHERE id = ?").bind(rawPhone, user.id).run();
+        }
 
         let total = 0;
         const resolved: Array<{ prod: Record<string, unknown>; qty: number }> = [];

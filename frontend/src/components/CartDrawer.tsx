@@ -1,20 +1,29 @@
 ﻿"use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, CreditCard, Minus, Plus, ShoppingBag, Truck, X } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { SavedAddressSelector } from "@/components/SavedAddressSelector";
+import { CaptchaBox } from "@/components/CaptchaBox";
 
 export function CartDrawer() {
   const { cart, cartOpen, setCartOpen, updateQty, clearCart, cartTotal, user, token } = useApp();
   const [paymentMethod, setPaymentMethod] = useState<"ONLINE" | "COD">("ONLINE");
   const [address, setAddress] = useState("Golghar Main Road, Gorakhpur, UP 273001");
+  const [contactPhone, setContactPhone] = useState("");
   const [giftNote, setGiftNote] = useState("");
+  const [capToken, setCapToken] = useState("");
+  const [capAnswer, setCapAnswer] = useState("");
+  const [capRefresh, setCapRefresh] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [orderSuccess, setOrderSuccess] = useState<{ order_id: number; payment_status: string } | null>(null);
+
+  useEffect(() => {
+    if (user?.phone && !contactPhone) setContactPhone(user.phone);
+  }, [user, contactPhone]);
 
   if (!cartOpen) return null;
 
@@ -24,6 +33,19 @@ export function CartDrawer() {
   const handleCheckout = async () => {
     if (!token || !user) return;
     setError(null);
+    const cleanPhone = contactPhone.replace(/\D/g, "").slice(-10);
+    if (!/^\d{10}$/.test(cleanPhone)) {
+      setError("Please enter a valid 10-digit mobile number.");
+      return;
+    }
+    if (address.trim().length < 8) {
+      setError("Please enter a complete delivery address.");
+      return;
+    }
+    if (!capAnswer.trim()) {
+      setError("Please enter the security CAPTCHA code.");
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch<{ order_id: number; payment_status: string }>(
@@ -34,7 +56,10 @@ export function CartDrawer() {
             items: cart.map((c) => ({ product_id: c.product.id, quantity: c.quantity })),
             payment_method: paymentMethod,
             shipping_address: address,
+            contact_phone: cleanPhone,
             gift_note: giftNote || null,
+            captcha_token: capToken,
+            captcha_answer: capAnswer,
           }),
         },
         token
@@ -43,6 +68,7 @@ export function CartDrawer() {
       clearCart();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Checkout failed");
+      setCapRefresh((n) => n + 1);
     } finally {
       setLoading(false);
     }
@@ -131,14 +157,28 @@ export function CartDrawer() {
 
         {/* Instant Summary & Checkout (Always Visible Without Scrolling) */}
         {cart.length > 0 && !orderSuccess && (
-          <div className="border-t border-white/15 pt-3 space-y-2.5">
+          <div className="border-t border-white/15 pt-3 space-y-2">
             <SavedAddressSelector value={address} onChange={setAddress} compact />
-            <input
-              value={giftNote}
-              onChange={(e) => setGiftNote(e.target.value)}
-              className="w-full rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
-              placeholder="Gift note (optional)"
-            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                required
+                type="tel"
+                maxLength={13}
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+                className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
+                placeholder="Mobile Number (10 digits) *"
+              />
+              <input
+                value={giftNote}
+                onChange={(e) => setGiftNote(e.target.value)}
+                className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder-blue-200/60 outline-none focus:border-orange-400"
+                placeholder="Gift note (optional)"
+              />
+            </div>
+            {paymentMethod === "COD" && (
+              <CaptchaBox refreshSignal={capRefresh} onChange={(t, a) => { setCapToken(t); setCapAnswer(a); }} />
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <button

@@ -27,6 +27,7 @@ import {
 import { API_BASE, apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import ImageStudioModal from "@/components/ImageStudioModal";
+import { CaptchaBox } from "@/components/CaptchaBox";
 
 interface AlertItem {
   id: number;
@@ -156,6 +157,9 @@ export default function AdminPage() {
   const [loginPass, setLoginPass] = useState("");
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
+  const [adminCapToken, setAdminCapToken] = useState("");
+  const [adminCapAnswer, setAdminCapAnswer] = useState("");
+  const [adminCapRefresh, setAdminCapRefresh] = useState(0);
 
   // Add Item state
   const [newItemName, setNewItemName] = useState("");
@@ -384,7 +388,12 @@ export default function AdminPage() {
       try {
         const res = await apiFetch<{ access_token: string; user: any }>("/api/auth/login", {
           method: "POST",
-          body: JSON.stringify({ email: loginEmail, password: loginPass }),
+          body: JSON.stringify({
+            email: loginEmail,
+            password: loginPass,
+            captcha_token: adminCapToken,
+            captcha_answer: adminCapAnswer,
+          }),
         });
         if (res.user.role !== "admin") {
           setLoginErr("This portal is restricted to Admin accounts.");
@@ -393,6 +402,7 @@ export default function AdminPage() {
         setSession(res.access_token, res.user);
       } catch (err) {
         setLoginErr(err instanceof Error ? err.message : "Login failed");
+        setAdminCapRefresh((n) => n + 1);
       } finally {
         setLoginBusy(false);
       }
@@ -410,6 +420,7 @@ export default function AdminPage() {
           <form onSubmit={submitAdminLogin} className="space-y-3">
             <input type="email" required value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} placeholder="Admin Email" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-600" />
             <input type="password" required value={loginPass} onChange={(e) => setLoginPass(e.target.value)} placeholder="Password" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-600" />
+            <CaptchaBox refreshSignal={adminCapRefresh} onChange={(t, a) => { setAdminCapToken(t); setAdminCapAnswer(a); }} />
             <button type="submit" disabled={loginBusy} className="w-full rounded-2xl bg-gradient-to-r from-blue-600 to-blue-700 py-3 text-sm font-extrabold text-white shadow-lg">
               {loginBusy ? "Signing in..." : "Login to Admin Central"}
             </button>
@@ -1180,6 +1191,8 @@ export default function AdminPage() {
                     <input value={settingsForm.pg_ifsc || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_ifsc: e.target.value })} placeholder="IFSC Code" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                   </div>
                   <input value={settingsForm.pg_gateway_url || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_gateway_url: e.target.value })} placeholder="Bank Payment Portal URL (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_google_client_id || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_google_client_id: e.target.value })} placeholder="Google OAuth Client ID (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input value={settingsForm.pg_microsoft_client_id || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_microsoft_client_id: e.target.value })} placeholder="Microsoft OAuth Client ID (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                 </div>
                 <div className="md:col-span-2">
                   <button className="rounded-xl bg-gradient-to-r from-orange-500 to-amber-600 px-6 py-2.5 text-xs font-extrabold text-white shadow-lg">

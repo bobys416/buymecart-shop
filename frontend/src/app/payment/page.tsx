@@ -6,6 +6,7 @@ import { Building2, CheckCircle2, CreditCard, Lock, QrCode, ShieldCheck, Smartph
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import { SavedAddressSelector } from "@/components/SavedAddressSelector";
+import { CaptchaBox } from "@/components/CaptchaBox";
 
 interface GatewayInfo {
   provider: string;
@@ -23,7 +24,11 @@ export default function PaymentGatewayPage() {
   const [gw, setGw] = useState<GatewayInfo>({ provider: "Razorpay / UPI", mode: "TEST", upi_vpa: "buymecart@okicici" });
   const [method, setMethod] = useState<"UPI" | "CARD" | "NETBANKING" | "COD">("UPI");
   const [address, setAddress] = useState("Golghar Main Road, Gorakhpur, UP 273001");
+  const [contactPhone, setContactPhone] = useState("");
   const [giftNote, setGiftNote] = useState("");
+  const [capToken, setCapToken] = useState("");
+  const [capAnswer, setCapAnswer] = useState("");
+  const [capRefresh, setCapRefresh] = useState(0);
   const [upiId, setUpiId] = useState("");
   const [cardNum, setCardNum] = useState("");
   const [cardExp, setCardExp] = useState("");
@@ -37,11 +42,24 @@ export default function PaymentGatewayPage() {
     apiFetch<GatewayInfo>("/api/payments/gateway-info").then(setGw).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (user?.phone && !contactPhone) setContactPhone(user.phone);
+  }, [user, contactPhone]);
+
   const handlePay = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !user || cart.length === 0) return;
     setErr(null);
 
+    const cleanPhone = contactPhone.replace(/\D/g, "").slice(-10);
+    if (!/^\d{10}$/.test(cleanPhone)) {
+      setErr("Please enter a valid 10-digit mobile number.");
+      return;
+    }
+    if (address.trim().length < 8) {
+      setErr("Please enter a complete delivery address.");
+      return;
+    }
     if (method === "UPI" && !upiId.includes("@")) {
       setErr("Please enter a valid UPI ID (e.g. yourname@okicici) or scan the QR.");
       return;
@@ -62,7 +80,10 @@ export default function PaymentGatewayPage() {
             items: cart.map((c) => ({ product_id: c.product.id, quantity: c.quantity })),
             payment_method,
             shipping_address: address,
+            contact_phone: cleanPhone,
             gift_note: giftNote || null,
+            captcha_token: capToken,
+            captcha_answer: capAnswer,
           }),
         },
         token
@@ -75,6 +96,7 @@ export default function PaymentGatewayPage() {
       });
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Payment failed");
+      setCapRefresh((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -240,12 +262,24 @@ export default function PaymentGatewayPage() {
 
             <div className="space-y-2">
               <SavedAddressSelector value={address} onChange={setAddress} />
-              <input
-                value={giftNote}
-                onChange={(e) => setGiftNote(e.target.value)}
-                placeholder="Gift Note (Optional)"
-                className="w-full rounded-xl bg-white px-3 py-2.5 text-xs text-slate-900 outline-none"
-              />
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  required
+                  type="tel"
+                  maxLength={13}
+                  value={contactPhone}
+                  onChange={(e) => setContactPhone(e.target.value)}
+                  placeholder="Mobile Number (10 digits) *"
+                  className="w-full rounded-xl bg-white px-3 py-2.5 text-xs text-slate-900 outline-none"
+                />
+                <input
+                  value={giftNote}
+                  onChange={(e) => setGiftNote(e.target.value)}
+                  placeholder="Gift Note (Optional)"
+                  className="w-full rounded-xl bg-white px-3 py-2.5 text-xs text-slate-900 outline-none"
+                />
+              </div>
+              <CaptchaBox refreshSignal={capRefresh} onChange={(t, a) => { setCapToken(t); setCapAnswer(a); }} />
             </div>
 
             {err && <div className="rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200">{err}</div>}

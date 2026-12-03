@@ -27,6 +27,7 @@ import {
 import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import ImageStudioModal from "@/components/ImageStudioModal";
+import { CaptchaBox } from "@/components/CaptchaBox";
 
 interface AlertItem {
   id: number;
@@ -106,6 +107,9 @@ export default function DistributorPage() {
   const [pPass, setPPass] = useState("");
   const [pErr, setPErr] = useState<string | null>(null);
   const [pBusy, setPBusy] = useState(false);
+  const [pCapToken, setPCapToken] = useState("");
+  const [pCapAnswer, setPCapAnswer] = useState("");
+  const [pCapRefresh, setPCapRefresh] = useState(0);
 
   // Listing form + automated media state
   const [name, setName] = useState("");
@@ -290,7 +294,12 @@ export default function DistributorPage() {
         if (authTab === "login") {
           const res = await apiFetch<{ access_token: string; user: any }>("/api/auth/login", {
             method: "POST",
-            body: JSON.stringify({ email: pEmail, password: pPass }),
+            body: JSON.stringify({
+              email: pEmail,
+              password: pPass,
+              captcha_token: pCapToken,
+              captcha_answer: pCapAnswer,
+            }),
           });
           if (res.user.role !== "distributor" && res.user.role !== "admin") {
             setPErr("This portal is for Distributor Partners only.");
@@ -298,7 +307,7 @@ export default function DistributorPage() {
           }
           setSession(res.access_token, res.user);
         } else {
-          const reg = await apiFetch<{ verification_code_demo: string }>("/api/auth/register", {
+          await apiFetch("/api/auth/register", {
             method: "POST",
             body: JSON.stringify({
               name: pName,
@@ -306,16 +315,15 @@ export default function DistributorPage() {
               password: pPass,
               role: "distributor",
               internal_partner_name: pPartner || pName,
+              captcha_token: pCapToken,
+              captcha_answer: pCapAnswer,
             }),
           });
-          const ver = await apiFetch<{ access_token: string; user: any }>("/api/auth/verify", {
-            method: "POST",
-            body: JSON.stringify({ email: pEmail, code: reg.verification_code_demo }),
-          });
-          setSession(ver.access_token, ver.user);
+          setPErr("Partner account registered! Please verify OTP on the login page.");
         }
       } catch (err) {
         setPErr(err instanceof Error ? err.message : "Authentication failed");
+        setPCapRefresh((n) => n + 1);
       } finally {
         setPBusy(false);
       }
@@ -347,6 +355,7 @@ export default function DistributorPage() {
             )}
             <input type="email" required value={pEmail} onChange={(e) => setPEmail(e.target.value)} placeholder="Partner Email" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none" />
             <input type="password" required minLength={6} value={pPass} onChange={(e) => setPPass(e.target.value)} placeholder="Password" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none" />
+            <CaptchaBox refreshSignal={pCapRefresh} onChange={(t, a) => { setPCapToken(t); setPCapAnswer(a); }} />
             <button type="submit" disabled={pBusy} className="w-full rounded-2xl bg-gradient-to-r from-blue-600 to-blue-700 py-3 text-sm font-extrabold text-white shadow-lg">
               {pBusy ? "Please wait..." : authTab === "login" ? "Login to Partner Central" : "Register & Enter Portal"}
             </button>

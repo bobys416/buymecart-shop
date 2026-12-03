@@ -62,9 +62,10 @@ export async function verifyPassword(password: string, stored: string): Promise<
   }
 }
 
-export async function signJwt(payload: Record<string, unknown>, secret: string, expiresHours = 24): Promise<string> {
+export async function signJwt(payload: Record<string, unknown>, secret: string, expiresHours = 24, expiresSeconds?: number): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const fullPayload = { ...payload, iat: now, exp: now + expiresHours * 3600 };
+  const ttl = expiresSeconds ?? expiresHours * 3600;
+  const fullPayload = { ...payload, iat: now, exp: now + ttl };
   const headerB64 = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const payloadB64 = base64UrlEncode(JSON.stringify(fullPayload));
   const signingInput = `${headerB64}.${payloadB64}`;
