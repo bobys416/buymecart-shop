@@ -21,8 +21,9 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import { API_BASE, apiFetch, mediaUrl } from "@/lib/api";
+import { API_BASE, apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
+import ImageStudioModal from "@/components/ImageStudioModal";
 
 interface AlertItem {
   id: number;
@@ -116,6 +117,7 @@ export default function AdminPage() {
   const [offerSub, setOfferSub] = useState("");
   const [offerDisc, setOfferDisc] = useState("20");
   const [offerCat, setOfferCat] = useState("all");
+  const [studioTarget, setStudioTarget] = useState<{ file: File; product: AdminProduct } | null>(null);
 
   // Email & Payment Gateway Settings state
   const [settingsForm, setSettingsForm] = useState<Record<string, string>>({
@@ -233,7 +235,7 @@ export default function AdminPage() {
     setStatusMsg(`Downloaded CA Monthly Audit Excel (${auditMonth})!`);
   };
 
-  const handleRowImageUpload = async (p: AdminProduct, file: File) => {
+  const uploadRowMedia = async (p: AdminProduct, file: File) => {
     if (!token) return;
     const form = new FormData();
     form.append("file", file);
@@ -248,6 +250,14 @@ export default function AdminPage() {
     await handleUpdateProduct(p, {
       promo_image_url: media.promo_image_url,
     });
+  };
+
+  const handleRowImageUpload = async (p: AdminProduct, file: File) => {
+    if (file.type.startsWith("image/")) {
+      setStudioTarget({ file, product: p });
+      return;
+    }
+    await uploadRowMedia(p, file);
   };
 
   const handleCreateOffer = async (e: React.FormEvent) => {
@@ -898,12 +908,16 @@ export default function AdminPage() {
                         <tr key={p.id}>
                           <td className="py-2.5 pr-3">
                             <div className="flex items-center gap-2.5">
-                              <img src={mediaUrl(p.promo_image_url)} alt={p.name} className="h-9 w-9 rounded-lg object-cover" />
+                              {isVideoMedia(p.promo_image_url) ? (
+                                <video src={mediaUrl(p.promo_image_url)} muted loop playsInline className="h-9 w-9 rounded-lg object-cover" />
+                              ) : (
+                                <img src={mediaUrl(p.promo_image_url)} alt={p.name} className="h-9 w-9 rounded-lg object-cover" />
+                              )}
                               <div>
                                 <div className="font-bold text-white">{p.name}</div>
-                                <label className="cursor-pointer text-[10px] font-bold text-blue-700 hover:underline">
-                                  Change Image
-                                  <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleRowImageUpload(p, f); }} />
+                                <label className="cursor-pointer text-[10px] font-bold text-orange-300 hover:underline">
+                                  Change Photo / Video
+                                  <input type="file" accept="image/*,video/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleRowImageUpload(p, f); e.currentTarget.value = ""; }} />
                                 </label>
                               </div>
                             </div>
@@ -1059,6 +1073,18 @@ export default function AdminPage() {
           )}
         </div>
       </div>
+
+      {studioTarget && (
+        <ImageStudioModal
+          file={studioTarget.file}
+          onCancel={() => setStudioTarget(null)}
+          onConfirm={async (editedFile) => {
+            const prod = studioTarget.product;
+            setStudioTarget(null);
+            await uploadRowMedia(prod, editedFile);
+          }}
+        />
+      )}
     </div>
   );
 }

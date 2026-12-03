@@ -97,6 +97,24 @@ export default {
         return json({ status: "ok", brand: "BuyMeCart", runtime: "cloudflare-workers-d1" });
       }
 
+      if (path.startsWith("/api/media/asset/") && method === "GET") {
+        const assetId = path.replace("/api/media/asset/", "").trim();
+        const row = await env.DB.prepare("SELECT content_type, data_base64 FROM media_assets WHERE id = ?")
+          .bind(assetId)
+          .first<{ content_type: string; data_base64: string }>();
+        if (!row) return err("Media not found", 404);
+        const bin = atob(row.data_base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Response(bytes, {
+          headers: {
+            "Content-Type": row.content_type,
+            "Cache-Control": "public, max-age=31536000",
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
       if (path.startsWith("/api/media/") && method === "GET") {
         const title = url.searchParams.get("title") || "BuyMeCart Item";
         const cat = url.searchParams.get("cat") || "sweets-snacks";
@@ -497,11 +515,35 @@ export default {
 
         if (path === "/api/distributor/upload-media" && method === "POST") {
           const form = await request.formData();
-          const title = String(form.get("title") || "BuyMeCart Special");
-          const cat = String(form.get("category_slug") || "sweets-snacks");
-          const price = String(form.get("price_label") || "₹249");
-          const svgUrl = `/api/media/custom.svg?title=${encodeURIComponent(title)}&cat=${encodeURIComponent(cat)}&price=${encodeURIComponent(price)}`;
-          return json({ raw_image_url: svgUrl, promo_image_url: svgUrl, promo_gif_url: svgUrl });
+          const file = form.get("file");
+          if (!(file instanceof File)) return err("No media file provided", 400);
+          const contentType = file.type || "application/octet-stream";
+          const isImage = contentType.startsWith("image/");
+          const isVideo = contentType.startsWith("video/");
+          if (!isImage && !isVideo) return err("Only image or video files are allowed", 400);
+          const buf = new Uint8Array(await file.arrayBuffer());
+          if (buf.byteLength > 2.5 * 1024 * 1024) {
+            return err("File too large (max 2.5MB for web upload)", 400);
+          }
+          let bin = "";
+          const chunk = 0x8000;
+          for (let i = 0; i < buf.length; i += chunk) {
+            bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+          }
+          const b64 = btoa(bin);
+          const assetId = crypto.randomUUID();
+          await env.DB.prepare("INSERT INTO media_assets (id, content_type, data_base64) VALUES (?, ?, ?)")
+            .bind(assetId, contentType, b64)
+            .run();
+          const urlPath = isVideo
+            ? `/api/media/asset/${assetId}?kind=video`
+            : `/api/media/asset/${assetId}`;
+          return json({
+            raw_image_url: urlPath,
+            promo_image_url: urlPath,
+            promo_gif_url: "",
+            media_kind: isVideo ? "video" : "image",
+          });
         }
 
         if (path === "/api/distributor/products" && method === "GET") {

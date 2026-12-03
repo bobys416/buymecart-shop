@@ -21,8 +21,9 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import { apiFetch, mediaUrl } from "@/lib/api";
+import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
+import ImageStudioModal from "@/components/ImageStudioModal";
 
 interface AlertItem {
   id: number;
@@ -110,7 +111,8 @@ export default function DistributorPage() {
   const [unitLabel, setUnitLabel] = useState("500g");
   const [stockQty, setStockQty] = useState("30");
   const [media, setMedia] = useState<GeneratedMedia | null>(null);
-  const [selectedMedia, setSelectedMedia] = useState<"promo_image" | "promo_gif" | "raw">("promo_gif");
+  const [selectedMedia, setSelectedMedia] = useState<"promo_image" | "promo_gif" | "raw">("promo_image");
+  const [studioTarget, setStudioTarget] = useState<{ file: File; product?: DistProduct } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -140,23 +142,35 @@ export default function DistributorPage() {
     }
   }, [authReady, token, user]);
 
-  const handlePhotoUpload = async (file: File) => {
+  const uploadMediaFile = async (file: File, targetProduct?: DistProduct) => {
     if (!token) return;
     setUploading(true);
     setMsg(null);
     try {
       const form = new FormData();
       form.append("file", file);
-      form.append("title", name || "BuyMeCart Special");
-      form.append("category_slug", categorySlug);
-      form.append("price_label", `₹${Math.round(Number(baseCost || 200) * 1.25)}`);
+      form.append("title", targetProduct?.name || name || "BuyMeCart Special");
+      form.append("category_slug", targetProduct?.category_slug || categorySlug);
+      form.append("price_label", `₹${targetProduct ? targetProduct.selling_price : Math.round(Number(baseCost || 200) * 1.25)}`);
       const res = await apiFetch<GeneratedMedia>("/api/distributor/upload-media", { method: "POST", body: form }, token);
-      setMedia(res);
+      if (targetProduct) {
+        await handleUpdatePriceOrStock(targetProduct, { promo_image_url: res.promo_image_url });
+      } else {
+        setMedia(res);
+      }
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
     }
+  };
+
+  const handlePhotoUpload = async (file: File) => {
+    if (file.type.startsWith("image/")) {
+      setStudioTarget({ file });
+      return;
+    }
+    await uploadMediaFile(file);
   };
 
   const handleSubmitProduct = async (e: React.FormEvent) => {
@@ -207,14 +221,11 @@ export default function DistributorPage() {
   };
 
   const handleRowImageUpload = async (p: DistProduct, file: File) => {
-    if (!token) return;
-    const form = new FormData();
-    form.append("file", file);
-    form.append("title", p.name);
-    form.append("category_slug", p.category_slug);
-    form.append("price_label", `₹${p.selling_price}`);
-    const mediaRes = await apiFetch<GeneratedMedia>("/api/distributor/upload-media", { method: "POST", body: form }, token);
-    await handleUpdatePriceOrStock(p, { promo_image_url: mediaRes.promo_image_url });
+    if (file.type.startsWith("image/")) {
+      setStudioTarget({ file, product: p });
+      return;
+    }
+    await uploadMediaFile(file, p);
   };
 
   const handleCreateOffer = async (e: React.FormEvent) => {
@@ -337,7 +348,7 @@ export default function DistributorPage() {
 
   const NAV: { id: PartnerTab; label: string; icon: any; badge?: number }[] = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { id: "add", label: "Add Item + Promo GIF", icon: PackagePlus },
+    { id: "add", label: "Add Item + Media", icon: PackagePlus },
     { id: "catalog", label: "My Items & Prices", icon: Tag, badge: products.length },
     { id: "orders", label: "Orders & Fulfillment", icon: ShoppingBag, badge: orders.length },
     { id: "payouts", label: "Payments & Payouts", icon: Wallet },
@@ -421,10 +432,10 @@ export default function DistributorPage() {
           <div className="mt-6 hidden space-y-3 md:block">
             {!sidebarCollapsed && (
               <div className="rounded-2xl border border-orange-400/30 bg-white/10 p-3.5">
-                <div className="text-xs font-extrabold text-white">Auto Promo GIFs</div>
-                <p className="mt-1 text-[11px] text-blue-200">Upload a raw photo and get instant ad promo GIFs.</p>
+                <div className="text-xs font-extrabold text-white">Image &amp; Video Studio</div>
+                <p className="mt-1 text-[11px] text-blue-200">Upload your own product photo (with background cutout &amp; adjust) or video.</p>
                 <button onClick={() => setTab("add")} className="mt-2.5 w-full rounded-xl bg-orange-500 py-1.5 text-[11px] font-bold text-white shadow hover:bg-orange-600">
-                  Create Promo →
+                  Upload Media →
                 </button>
               </div>
             )}
@@ -628,7 +639,7 @@ export default function DistributorPage() {
                   <div className="rounded-3xl border border-orange-300/25 bg-[#10254b]/80 text-white p-5 shadow-sm backdrop-blur-2xl space-y-2.5">
                     <h3 className="text-sm font-extrabold text-white">Quick Actions</h3>
                     <button onClick={() => setTab("add")} className="flex w-full items-center justify-between rounded-2xl bg-[#17315e]/85 text-white p-3 text-left text-xs font-bold text-slate-800 shadow-sm hover:bg-blue-50">
-                      <span className="flex items-center gap-2"><Sparkles className="h-4 w-4 text-orange-500" /> Add Item + Promo GIF</span>
+                      <span className="flex items-center gap-2"><Sparkles className="h-4 w-4 text-orange-500" /> Add Item + Photo / Video</span>
                       <span>›</span>
                     </button>
                     <button onClick={() => setTab("catalog")} className="flex w-full items-center justify-between rounded-2xl bg-[#17315e]/85 text-white p-3 text-left text-xs font-bold text-slate-800 shadow-sm hover:bg-blue-50">
@@ -664,7 +675,7 @@ export default function DistributorPage() {
             <section className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-6 shadow-xl backdrop-blur-2xl space-y-4">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-orange-500" />
-                <h2 className="text-lg font-extrabold text-white">List Item + Automated Promo Media</h2>
+                <h2 className="text-lg font-extrabold text-white">List Item + Upload Photo / Video</h2>
               </div>
               <form onSubmit={handleSubmitProduct} className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-3">
@@ -683,34 +694,29 @@ export default function DistributorPage() {
                   <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50/60 p-5 text-center transition hover:bg-blue-50">
                     <ImagePlus className="h-7 w-7 text-blue-700" />
                     <span className="mt-1.5 text-xs font-bold text-blue-900">
-                      {uploading ? "Generating Promo Artifact & GIF..." : "Click to Upload / Capture Product Photo"}
+                      {uploading ? "Uploading Media..." : "Upload Product Photo (with Adjust & Cutout) or Video"}
                     </span>
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handlePhotoUpload(f); }} />
+                    <input type="file" accept="image/*,video/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handlePhotoUpload(f); e.currentTarget.value = ""; }} />
                   </label>
                 </div>
                 <div className="space-y-3">
                   {media ? (
                     <>
-                      <div className="text-xs font-bold text-blue-100">Select Best Generated Promo Asset:</div>
-                      <div className="grid grid-cols-3 gap-2">
-                        {[
-                          { key: "promo_gif" as const, label: "Animated GIF", url: media.promo_gif_url },
-                          { key: "promo_image" as const, label: "Promo Artifact", url: media.promo_image_url },
-                          { key: "raw" as const, label: "Original", url: media.raw_image_url },
-                        ].map((opt) => (
-                          <button type="button" key={opt.key} onClick={() => setSelectedMedia(opt.key)} className={`overflow-hidden rounded-2xl border-2 p-1.5 text-center transition ${selectedMedia === opt.key ? "border-orange-500 bg-orange-50 shadow" : "border-slate-200 bg-white"}`}>
-                            <img src={mediaUrl(opt.url)} alt={opt.label} className="aspect-square w-full rounded-xl object-cover" />
-                            <div className="mt-1 text-[11px] font-bold text-slate-800">{opt.label}</div>
-                          </button>
-                        ))}
+                      <div className="text-xs font-bold text-blue-100">Uploaded Product Media Preview:</div>
+                      <div className="overflow-hidden rounded-2xl border-2 border-orange-400/60 bg-slate-900/50 p-2">
+                        {isVideoMedia(media.promo_image_url) ? (
+                          <video src={mediaUrl(media.promo_image_url)} controls muted loop playsInline className="aspect-video w-full rounded-xl object-cover" />
+                        ) : (
+                          <img src={mediaUrl(media.promo_image_url)} alt="Product preview" className="mx-auto aspect-square max-h-60 rounded-xl object-contain" />
+                        )}
                       </div>
                       <button type="submit" disabled={submitting} className="w-full rounded-xl bg-gradient-to-r from-blue-600 to-blue-700 py-3 text-sm font-extrabold text-white shadow-lg">
                         {submitting ? "Submitting..." : "Submit Item to BuyMeCart"}
                       </button>
                     </>
                   ) : (
-                    <div className="flex h-full min-h-48 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-center text-xs text-blue-200/80">
-                      Photo upload karte hi yahan Promo Artifact Image aur Animated GIF preview dikhega.
+                    <div className="flex h-full min-h-48 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-center text-xs text-blue-900/80">
+                      Photo select karte hi Adjust &amp; Background Cutout Studio khulega, ya seedha Video upload karein.
                     </div>
                   )}
                 </div>
@@ -743,12 +749,16 @@ export default function DistributorPage() {
                       <tr key={p.id}>
                         <td className="py-2.5 pr-3">
                           <div className="flex items-center gap-2.5">
-                            <img src={mediaUrl(p.promo_image_url)} alt={p.name} className="h-9 w-9 rounded-lg object-cover" />
+                            {isVideoMedia(p.promo_image_url) ? (
+                              <video src={mediaUrl(p.promo_image_url)} muted loop playsInline className="h-9 w-9 rounded-lg object-cover" />
+                            ) : (
+                              <img src={mediaUrl(p.promo_image_url)} alt={p.name} className="h-9 w-9 rounded-lg object-cover" />
+                            )}
                             <div>
                               <div className="font-bold">{p.name}</div>
-                              <label className="cursor-pointer text-[10px] font-bold text-blue-700 hover:underline">
-                                Upload Image
-                                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleRowImageUpload(p, f); }} />
+                              <label className="cursor-pointer text-[10px] font-bold text-orange-300 hover:underline">
+                                Upload Photo / Video
+                                <input type="file" accept="image/*,video/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleRowImageUpload(p, f); e.currentTarget.value = ""; }} />
                               </label>
                             </div>
                           </div>
@@ -890,6 +900,18 @@ export default function DistributorPage() {
           )}
         </div>
       </div>
+
+      {studioTarget && (
+        <ImageStudioModal
+          file={studioTarget.file}
+          onCancel={() => setStudioTarget(null)}
+          onConfirm={async (editedFile) => {
+            const target = studioTarget.product;
+            setStudioTarget(null);
+            await uploadMediaFile(editedFile, target);
+          }}
+        />
+      )}
     </div>
   );
 }

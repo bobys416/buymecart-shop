@@ -18,7 +18,7 @@ import {
   Truck,
   X,
 } from "lucide-react";
-import { apiFetch, mediaUrl } from "@/lib/api";
+import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
 import { StorefrontProduct, useApp } from "@/context/AppContext";
 import { Tilt3DCard } from "@/components/Tilt3DCard";
 
@@ -104,7 +104,6 @@ function StorefrontContent() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [gifMode, setGifMode] = useState<Record<number, boolean>>({});
   const { addToCart, setCartOpen, user, token } = useApp();
 
   // Review Modal state
@@ -362,30 +361,37 @@ function StorefrontContent() {
           <>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
               {paginatedProducts.map((p) => {
-                const showGif = gifMode[p.id] ?? false;
-                const imgSrc = showGif && p.promo_gif_url ? p.promo_gif_url : p.display_image_url;
+                const mediaSrc = p.display_image_url;
+                const isVideo = isVideoMedia(mediaSrc);
                 return (
                   <Tilt3DCard
                     key={p.id}
                     className="group flex flex-col overflow-hidden rounded-3xl border border-orange-300/25 bg-gradient-to-b from-[#122952]/90 to-[#2b170e]/90 p-3.5 shadow-[0_14px_34px_rgba(0,0,0,0.3)] backdrop-blur-xl"
                   >
                     <div className="relative aspect-square overflow-hidden rounded-2xl bg-slate-900/50">
-                      <img
-                        src={mediaUrl(imgSrc)}
-                        alt={p.name}
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      />
+                      {isVideo ? (
+                        <video
+                          src={mediaUrl(mediaSrc)}
+                          autoPlay
+                          muted
+                          loop
+                          playsInline
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      ) : (
+                        <img
+                          src={mediaUrl(mediaSrc)}
+                          alt={p.name}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      )}
                       <span className="absolute left-2.5 top-2.5 rounded-full bg-blue-950/90 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-orange-300 ring-1 ring-orange-400/40 backdrop-blur">
                         {p.brand}
                       </span>
-                      {p.promo_gif_url && (
-                        <button
-                          onClick={() => setGifMode((prev) => ({ ...prev, [p.id]: !showGif }))}
-                          className="absolute bottom-2.5 right-2.5 flex items-center gap-1 rounded-full bg-orange-500/95 px-2.5 py-1 text-[10px] font-bold text-white shadow backdrop-blur hover:bg-orange-600"
-                        >
-                          <Sparkles className="h-3 w-3" />
-                          {showGif ? "Static" : "Promo GIF"}
-                        </button>
+                      {isVideo && (
+                        <span className="absolute bottom-2.5 right-2.5 rounded-full bg-orange-500/95 px-2.5 py-0.5 text-[10px] font-bold text-white shadow">
+                          VIDEO
+                        </span>
                       )}
                     </div>
 

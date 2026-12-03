@@ -14,6 +14,12 @@ export function mediaUrl(path?: string | null): string {
   return `${API_BASE}${path}`;
 }
 
+export function isVideoMedia(path?: string | null): boolean {
+  if (!path) return false;
+  const lower = path.toLowerCase();
+  return lower.includes("kind=video") || /\.(mp4|webm|mov|m4v)(\?|$)/.test(lower);
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
