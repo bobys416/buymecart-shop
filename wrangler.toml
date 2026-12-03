@@ -1,10 +1,24 @@
 name = "buymecart-shop"
+main = "worker/src/index.ts"
 compatibility_date = "2026-12-03"
 
 [build]
 command = "cd frontend && npm install && npm run build"
 
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
 [assets]
 directory = "./frontend/out"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
 html_handling = "auto-trailing-slash"
 not_found_handling = "404-page"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "buymecart-db"
+database_id = "6c12b93e-d335-468a-ad8d-1c6a59fb20ac"

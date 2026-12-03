@@ -1,0 +1,937 @@
+import { hashPassword, signJwt, verifyJwt, verifyPassword } from "./crypto";
+import { ensureSeeded, renderProductSvg } from "./db";
+
+export interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  BUYMECART_JWT_SECRET?: string;
+}
+
+type DbUser = {
+  id: number;
+  name: string;
+  email: string;
+  phone: string | null;
+  password_hash: string;
+  role: string;
+  is_verified: number;
+  is_active: number;
+  verification_code: string | null;
+  internal_partner_name: string | null;
+  created_at: string;
+};
+
+const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+};
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+  });
+}
+
+function err(detail: string, status = 400): Response {
+  return json({ detail }, status);
+}
+
+function userDto(u: DbUser) {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    phone: u.phone,
+    role: u.role,
+    is_verified: Boolean(u.is_verified),
+    is_active: Boolean(u.is_active),
+  };
+}
+
+function jwtSecret(env: Env): string {
+  return env.BUYMECART_JWT_SECRET || "buymecart-cf-worker-secret-2026-9f8e7d6c";
+}
+
+async function getAuthUser(request: Request, env: Env): Promise<DbUser | null> {
+  const auth = request.headers.get("Authorization");
+  if (!auth || !auth.startsWith("Bearer ")) return null;
+  const payload = await verifyJwt(auth.slice(7).trim(), jwtSecret(env));
+  if (!payload || !payload.sub) return null;
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(Number(payload.sub)).first<DbUser>();
+  if (!user || !user.is_active) return null;
+  return user;
+}
+
+function cancelSecondsLeft(createdAt: string, orderStatus: string): number {
+  if (orderStatus !== "PLACED" && orderStatus !== "PACKED") return 0;
+  const ts = Date.parse(createdAt.replace(" ", "T") + (createdAt.endsWith("Z") ? "" : "Z"));
+  if (Number.isNaN(ts)) return 0;
+  return Math.max(0, Math.floor(900 - (Date.now() - ts) / 1000));
+}
+
+async function parseJson<T>(request: Request): Promise<T> {
+  return (await request.json()) as T;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+
+    if (method === "OPTIONS" && path.startsWith("/api/")) {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    if (!path.startsWith("/api/")) {
+      return env.ASSETS.fetch(request);
+    }
+
+    try {
+      await ensureSeeded(env.DB);
+
+      // ─── Health & Media ──────────────────────────────────────────────
+      if (path === "/api/health" && method === "GET") {
+        return json({ status: "ok", brand: "BuyMeCart", runtime: "cloudflare-workers-d1" });
+      }
+
+      if (path.startsWith("/api/media/") && method === "GET") {
+        const title = url.searchParams.get("title") || "BuyMeCart Item";
+        const cat = url.searchParams.get("cat") || "sweets-snacks";
+        const price = url.searchParams.get("price") || "₹199";
+        return new Response(renderProductSvg(title, cat, price), {
+          headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400", ...CORS_HEADERS },
+        });
+      }
+
+      // ─── Auth Routes ─────────────────────────────────────────────────
+      if (path === "/api/auth/register" && method === "POST") {
+        const body = await parseJson<{
+          name: string;
+          email: string;
+          phone?: string;
+          password: string;
+          role?: string;
+          internal_partner_name?: string;
+        }>(request);
+        const email = body.email.trim().toLowerCase();
+        const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+        if (existing) return err("Email already registered. Please login.", 400);
+
+        const role = body.role === "distributor" ? "distributor" : "customer";
+        const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+        const pwdHash = await hashPassword(body.password);
+        const res = await env.DB.prepare(
+          `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active, verification_code, internal_partner_name)
+           VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)`
+        )
+          .bind(
+            body.name.trim(),
+            email,
+            body.phone || null,
+            pwdHash,
+            role,
+            code,
+            role === "distributor" ? body.internal_partner_name || null : null
+          )
+          .run();
+        const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+        return json({
+          message: "Registered! Verify your account with the verification code.",
+          verification_code_demo: code,
+          user: user ? userDto(user) : null,
+        });
+      }
+
+      if (path === "/api/auth/verify" && method === "POST") {
+        const body = await parseJson<{ email: string; code: string }>(request);
+        const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<DbUser>();
+        if (!user) return err("Account not found", 404);
+        if (!user.is_verified && user.verification_code !== body.code.trim()) {
+          return err("Invalid verification code", 400);
+        }
+        if (!user.is_verified) {
+          await env.DB.prepare("UPDATE users SET is_verified = 1, verification_code = NULL WHERE id = ?").bind(user.id).run();
+          user.is_verified = 1;
+        }
+        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
+        return json({ access_token: token, user: userDto(user) });
+      }
+
+      if (path === "/api/auth/resend-otp" && method === "POST") {
+        const body = await parseJson<{ email: string }>(request);
+        const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<{ id: number }>();
+        if (!user) return err("Account not found", 404);
+        const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+        await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(code, user.id).run();
+        return json({ message: "OTP resent", verification_code_demo: code });
+      }
+
+      if (path === "/api/auth/login" && method === "POST") {
+        const body = await parseJson<{ email: string; password: string }>(request);
+        const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<DbUser>();
+        if (!user || !(await verifyPassword(body.password, user.password_hash))) {
+          return err("Invalid email or password", 401);
+        }
+        if (!user.is_active) return err("Account is disabled", 403);
+        if (!user.is_verified) return err(`Account not verified. Demo code: ${user.verification_code}`, 403);
+        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
+        return json({ access_token: token, user: userDto(user) });
+      }
+
+      if (path === "/api/auth/me" && method === "GET") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        return json({ user: userDto(user) });
+      }
+
+      // ─── Public Storefront ───────────────────────────────────────────
+      if (path === "/api/storefront/categories" && method === "GET") {
+        const { results } = await env.DB.prepare("SELECT slug, name, description FROM categories").all();
+        return json(results);
+      }
+
+      if (path === "/api/storefront/offers" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          "SELECT id, title, subtitle, badge_text, discount_percent, category_slug FROM offers WHERE is_active = 1 ORDER BY id DESC LIMIT 6"
+        ).all();
+        return json(results);
+      }
+
+      if (path === "/api/storefront/products" && method === "GET") {
+        const category = url.searchParams.get("category");
+        const q = url.searchParams.get("q");
+        let sql = `
+          SELECT p.*,
+            COALESCE((SELECT ROUND(AVG(r.rating), 1) FROM reviews r WHERE r.product_id = p.id), 4.7) AS avg_rating,
+            COALESCE((SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id), 0) AS review_count
+          FROM products p
+          WHERE p.is_approved = 1 AND p.is_active = 1
+        `;
+        const binds: unknown[] = [];
+        if (category && category !== "all") {
+          sql += " AND p.category_slug = ?";
+          binds.push(category);
+        }
+        if (q) {
+          sql += " AND LOWER(p.name) LIKE ?";
+          binds.push(`%${q.trim().toLowerCase()}%`);
+        }
+        sql += " ORDER BY p.id DESC";
+        const { results } = await env.DB.prepare(sql).bind(...binds).all<Record<string, unknown>>();
+        return json(
+          results.map((p) => {
+            const mediaType = p.selected_media_type;
+            const display =
+              mediaType === "promo_gif" && p.promo_gif_url
+                ? p.promo_gif_url
+                : mediaType === "promo_image" && p.promo_image_url
+                ? p.promo_image_url
+                : p.raw_image_url;
+            return {
+              id: p.id,
+              name: p.name,
+              description: p.description,
+              category_slug: p.category_slug,
+              selling_price: p.selling_price,
+              unit_label: p.unit_label,
+              stock_qty: p.stock_qty,
+              display_image_url: display,
+              promo_image_url: p.promo_image_url,
+              promo_gif_url: p.promo_gif_url,
+              avg_rating: p.avg_rating,
+              review_count: p.review_count,
+              brand: "BuyMeCart",
+            };
+          })
+        );
+      }
+
+      const reviewMatch = path.match(/^\/api\/storefront\/products\/(\d+)\/reviews$/);
+      if (reviewMatch) {
+        const productId = Number(reviewMatch[1]);
+        if (method === "GET") {
+          const { results } = await env.DB.prepare(
+            "SELECT id, user_name, rating, comment, created_at FROM reviews WHERE product_id = ? ORDER BY id DESC"
+          )
+            .bind(productId)
+            .all();
+          return json(results);
+        }
+        if (method === "POST") {
+          const user = await getAuthUser(request, env);
+          if (!user) return err("Authentication required", 401);
+          if (!user.is_verified) return err("Please verify your account first", 403);
+          const body = await parseJson<{ rating: number; comment: string }>(request);
+          const prod = await env.DB.prepare("SELECT id FROM products WHERE id = ? AND is_approved = 1").bind(productId).first();
+          if (!prod) return err("Product not found", 404);
+          const res = await env.DB.prepare(
+            "INSERT INTO reviews (product_id, user_id, user_name, rating, comment) VALUES (?, ?, ?, ?, ?)"
+          )
+            .bind(productId, user.id, user.name, body.rating, body.comment.trim())
+            .run();
+          return json({ id: res.meta.last_row_id, user_name: user.name, rating: body.rating, comment: body.comment.trim() });
+        }
+      }
+
+      if (path === "/api/payments/gateway-info" && method === "GET") {
+        const { results } = await env.DB.prepare("SELECT key, value FROM app_settings WHERE key LIKE 'pg_%'").all<{
+          key: string;
+          value: string;
+        }>();
+        const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
+        return json({
+          provider: cfg.pg_provider || "Razorpay / UPI",
+          mode: cfg.pg_mode || "TEST",
+          upi_vpa: cfg.pg_upi_vpa || "buymecart@okicici",
+        });
+      }
+
+      // ─── Authenticated Customer Routes ───────────────────────────────
+      if (path === "/api/orders" && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        if (!user.is_verified) return err("Please verify your account first", 403);
+        const body = await parseJson<{
+          items: { product_id: number; quantity: number }[];
+          payment_method: "ONLINE" | "COD";
+          shipping_address: string;
+          gift_note?: string;
+        }>(request);
+
+        let total = 0;
+        const resolved: Array<{ prod: Record<string, unknown>; qty: number }> = [];
+        for (const item of body.items) {
+          const prod = await env.DB.prepare("SELECT * FROM products WHERE id = ? AND is_approved = 1 AND is_active = 1")
+            .bind(item.product_id)
+            .first<Record<string, unknown>>();
+          if (!prod) return err(`Product ${item.product_id} unavailable`, 404);
+          if (Number(prod.stock_qty) < item.quantity) return err(`Insufficient stock for ${prod.name}`, 400);
+          total += Number(prod.selling_price) * item.quantity;
+          resolved.push({ prod, qty: item.quantity });
+        }
+
+        const payStatus = body.payment_method === "ONLINE" ? "PAID" : "COD_PENDING";
+        const orderRes = await env.DB.prepare(
+          `INSERT INTO orders (customer_id, total_amount, payment_method, payment_status, order_status, shipping_address, gift_note)
+           VALUES (?, ?, ?, ?, 'PLACED', ?, ?)`
+        )
+          .bind(user.id, Math.round(total * 100) / 100, body.payment_method, payStatus, body.shipping_address.trim(), body.gift_note || null)
+          .run();
+        const orderId = Number(orderRes.meta.last_row_id);
+
+        const stmts: D1PreparedStatement[] = [];
+        const distAlerts = new Map<number, string[]>();
+        for (const { prod, qty } of resolved) {
+          stmts.push(
+            env.DB.prepare("UPDATE products SET stock_qty = stock_qty - ? WHERE id = ?").bind(qty, prod.id),
+            env.DB.prepare(
+              `INSERT INTO order_items (order_id, product_id, distributor_id, product_name, category_slug, unit_label, quantity, unit_price, base_cost, fulfillment_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`
+            ).bind(orderId, prod.id, prod.distributor_id, prod.name, prod.category_slug, prod.unit_label, qty, prod.selling_price, prod.base_cost)
+          );
+          const dId = Number(prod.distributor_id);
+          distAlerts.set(dId, [...(distAlerts.get(dId) || []), `${prod.name} x${qty}`]);
+        }
+        for (const [dId, itemsSummary] of distAlerts.entries()) {
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO alerts (order_id, recipient_role, recipient_id, channel, message, status, is_read)
+               VALUES (?, 'distributor', ?, 'PORTAL', ?, 'SENT', 0)`
+            ).bind(orderId, dId, `New BuyMeCart Order #${orderId}: ${itemsSummary.join(", ")}`)
+          );
+        }
+        const adminRow = await env.DB.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").first<{ id: number }>();
+        if (adminRow) {
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO alerts (order_id, recipient_role, recipient_id, channel, message, status, is_read)
+               VALUES (?, 'admin', ?, 'PORTAL', ?, 'SENT', 0)`
+            ).bind(orderId, adminRow.id, `Order #${orderId} placed (₹${Math.round(total * 100) / 100}, ${body.payment_method})`)
+          );
+        }
+        await env.DB.batch(stmts);
+        const order = await env.DB.prepare("SELECT * FROM orders WHERE id = ?").bind(orderId).first<Record<string, unknown>>();
+        return json({
+          order_id: order?.id,
+          total_amount: order?.total_amount,
+          payment_method: order?.payment_method,
+          payment_status: order?.payment_status,
+          order_status: order?.order_status,
+          created_at: order?.created_at,
+        });
+      }
+
+      if (path === "/api/orders/my" && method === "GET") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const { results: orders } = await env.DB.prepare("SELECT * FROM orders WHERE customer_id = ? ORDER BY id DESC")
+          .bind(user.id)
+          .all<Record<string, unknown>>();
+        const out = [];
+        for (const o of orders) {
+          const { results: items } = await env.DB.prepare(
+            "SELECT product_id, product_name, unit_label, quantity, unit_price FROM order_items WHERE order_id = ?"
+          )
+            .bind(o.id)
+            .all();
+          out.push({
+            id: o.id,
+            total_amount: o.total_amount,
+            payment_method: o.payment_method,
+            payment_status: o.payment_status,
+            order_status: o.order_status,
+            shipping_address: o.shipping_address,
+            gift_note: o.gift_note,
+            created_at: o.created_at,
+            cancel_seconds_left: cancelSecondsLeft(String(o.created_at), String(o.order_status)),
+            items,
+          });
+        }
+        return json(out);
+      }
+
+      const cancelMatch = path.match(/^\/api\/orders\/(\d+)\/cancel$/);
+      if (cancelMatch && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const orderId = Number(cancelMatch[1]);
+        const order = await env.DB.prepare("SELECT * FROM orders WHERE id = ? AND customer_id = ?")
+          .bind(orderId, user.id)
+          .first<Record<string, unknown>>();
+        if (!order) return err("Order not found", 404);
+        if (order.order_status === "DELIVERED" || order.order_status === "CANCELLED") {
+          return err(`Cannot cancel order in ${order.order_status} state`, 400);
+        }
+        if (cancelSecondsLeft(String(order.created_at), String(order.order_status)) <= 0) {
+          return err("15-minute cancellation window has expired", 400);
+        }
+        const { results: items } = await env.DB.prepare("SELECT product_id, quantity FROM order_items WHERE order_id = ?")
+          .bind(orderId)
+          .all<{ product_id: number; quantity: number }>();
+        await env.DB.batch([
+          ...items.map((it) => env.DB.prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id = ?").bind(it.quantity, it.product_id)),
+          env.DB.prepare("UPDATE orders SET order_status = 'CANCELLED' WHERE id = ?").bind(orderId),
+        ]);
+        return json({ order_id: orderId, order_status: "CANCELLED" });
+      }
+
+      if (path === "/api/ratings/user" && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const body = await parseJson<{ target_user_id: number; order_id?: number; rating: number; comment?: string }>(request);
+        const res = await env.DB.prepare(
+          "INSERT INTO user_ratings (rater_id, target_user_id, order_id, rating, comment) VALUES (?, ?, ?, ?, ?)"
+        )
+          .bind(user.id, body.target_user_id, body.order_id || null, body.rating, body.comment || "")
+          .run();
+        return json({ id: res.meta.last_row_id, ok: true });
+      }
+
+      const ratingUserMatch = path.match(/^\/api\/ratings\/user\/(\d+)$/);
+      if (ratingUserMatch && method === "GET") {
+        const targetId = Number(ratingUserMatch[1]);
+        const { results } = await env.DB.prepare(
+          "SELECT ur.*, u.name as rater_name FROM user_ratings ur JOIN users u ON ur.rater_id = u.id WHERE ur.target_user_id = ? ORDER BY ur.id DESC"
+        )
+          .bind(targetId)
+          .all();
+        const avg = await env.DB.prepare("SELECT AVG(rating) as avg_r, COUNT(*) as cnt FROM user_ratings WHERE target_user_id = ?")
+          .bind(targetId)
+          .first<{ avg_r: number | null; cnt: number }>();
+        return json({
+          avg_rating: avg && avg.cnt > 0 ? Math.round(Number(avg.avg_r) * 10) / 10 : 5.0,
+          count: avg?.cnt || 0,
+          reviews: results,
+        });
+      }
+
+      // ─── Offers (Distributor / Admin) ────────────────────────────────
+      if (path === "/api/offers" && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user || (user.role !== "distributor" && user.role !== "admin")) return err("Distributor access required", 403);
+        const body = await parseJson<{
+          title: string;
+          subtitle?: string;
+          badge_text?: string;
+          discount_percent?: number;
+          category_slug?: string;
+        }>(request);
+        const res = await env.DB.prepare(
+          "INSERT INTO offers (title, subtitle, badge_text, discount_percent, category_slug, created_by_id, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)"
+        )
+          .bind(
+            body.title.trim(),
+            body.subtitle || "",
+            (body.badge_text || "FESTIVE OFFER").trim(),
+            body.discount_percent || 15,
+            body.category_slug || "all",
+            user.id
+          )
+          .run();
+        return json({ id: res.meta.last_row_id, title: body.title.trim(), is_active: true });
+      }
+
+      const delOfferMatch = path.match(/^\/api\/offers\/(\d+)$/);
+      if (delOfferMatch && method === "DELETE") {
+        const user = await getAuthUser(request, env);
+        if (!user || (user.role !== "distributor" && user.role !== "admin")) return err("Distributor access required", 403);
+        const offerId = Number(delOfferMatch[1]);
+        if (user.role === "admin") {
+          await env.DB.prepare("DELETE FROM offers WHERE id = ?").bind(offerId).run();
+        } else {
+          await env.DB.prepare("DELETE FROM offers WHERE id = ? AND created_by_id = ?").bind(offerId, user.id).run();
+        }
+        return json({ deleted: true });
+      }
+
+      // ─── Distributor Portal ──────────────────────────────────────────
+      if (path.startsWith("/api/distributor/")) {
+        const dist = await getAuthUser(request, env);
+        if (!dist) return err("Authentication required", 401);
+        if (!dist.is_verified || (dist.role !== "distributor" && dist.role !== "admin")) {
+          return err("Distributor access required", 403);
+        }
+
+        if (path === "/api/distributor/upload-media" && method === "POST") {
+          const form = await request.formData();
+          const title = String(form.get("title") || "BuyMeCart Special");
+          const cat = String(form.get("category_slug") || "sweets-snacks");
+          const price = String(form.get("price_label") || "₹249");
+          const svgUrl = `/api/media/custom.svg?title=${encodeURIComponent(title)}&cat=${encodeURIComponent(cat)}&price=${encodeURIComponent(price)}`;
+          return json({ raw_image_url: svgUrl, promo_image_url: svgUrl, promo_gif_url: svgUrl });
+        }
+
+        if (path === "/api/distributor/products" && method === "GET") {
+          const { results: rows } = await env.DB.prepare("SELECT * FROM products WHERE distributor_id = ? ORDER BY id DESC")
+            .bind(dist.id)
+            .all<Record<string, unknown>>();
+          const { results: soldRows } = await env.DB.prepare(
+            "SELECT product_id, COALESCE(SUM(quantity), 0) as qty FROM order_items WHERE distributor_id = ? GROUP BY product_id"
+          )
+            .bind(dist.id)
+            .all<{ product_id: number; qty: number }>();
+          const soldMap = new Map(soldRows.map((r) => [r.product_id, Number(r.qty)]));
+          return json(
+            rows.map((p) => ({
+              id: p.id,
+              name: p.name,
+              category_slug: p.category_slug,
+              base_cost: p.base_cost,
+              selling_price: p.selling_price,
+              unit_label: p.unit_label,
+              stock_qty: p.stock_qty,
+              units_sold: soldMap.get(Number(p.id)) || 0,
+              promo_image_url: p.promo_image_url,
+              promo_gif_url: p.promo_gif_url,
+              selected_media_type: p.selected_media_type,
+              is_approved: Boolean(p.is_approved),
+              is_active: Boolean(p.is_active),
+            }))
+          );
+        }
+
+        if (path === "/api/distributor/products" && method === "POST") {
+          const body = await parseJson<Record<string, unknown>>(request);
+          const baseCost = Number(body.base_cost || 100);
+          const sellingPrice = Math.round(baseCost * 1.25 * 100) / 100;
+          const fallbackUrl = `/api/media/item.svg?title=${encodeURIComponent(String(body.name || "Item"))}&cat=${encodeURIComponent(String(body.category_slug || "sweets-snacks"))}&price=${encodeURIComponent(`₹${Math.round(sellingPrice)}`)}`;
+          const res = await env.DB.prepare(
+            `INSERT INTO products (name, description, category_slug, distributor_id, base_cost, selling_price, unit_label, stock_qty, raw_image_url, promo_image_url, promo_gif_url, selected_media_type, is_approved, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1)`
+          )
+            .bind(
+              String(body.name || "").trim(),
+              String(body.description || ""),
+              String(body.category_slug || "sweets-snacks"),
+              dist.id,
+              baseCost,
+              sellingPrice,
+              String(body.unit_label || "500g"),
+              Number(body.stock_qty ?? 30),
+              body.raw_image_url || fallbackUrl,
+              body.promo_image_url || fallbackUrl,
+              body.promo_gif_url || fallbackUrl,
+              String(body.selected_media_type || "promo_image")
+            )
+            .run();
+          return json({ id: res.meta.last_row_id, message: "Item submitted for Admin rate-card approval", is_approved: false });
+        }
+
+        const distProdMatch = path.match(/^\/api\/distributor\/products\/(\d+)$/);
+        if (distProdMatch && method === "PATCH") {
+          const prodId = Number(distProdMatch[1]);
+          const prod = await env.DB.prepare("SELECT id FROM products WHERE id = ? AND distributor_id = ?").bind(prodId, dist.id).first();
+          if (!prod) return err("Product not found", 404);
+          const body = await parseJson<Record<string, unknown>>(request);
+          const allowed = ["base_cost", "stock_qty", "unit_label", "raw_image_url", "promo_image_url", "promo_gif_url", "is_active"];
+          const cols: string[] = [];
+          const vals: unknown[] = [];
+          for (const k of allowed) {
+            if (k in body && body[k] !== undefined) {
+              cols.push(`${k} = ?`);
+              vals.push(typeof body[k] === "boolean" ? (body[k] ? 1 : 0) : body[k]);
+            }
+          }
+          if (cols.length > 0) {
+            await env.DB.prepare(`UPDATE products SET ${cols.join(", ")} WHERE id = ?`).bind(...vals, prodId).run();
+          }
+          return json({ id: prodId, updated: true });
+        }
+
+        if (path === "/api/distributor/orders" && method === "GET") {
+          const { results } = await env.DB.prepare(
+            `SELECT oi.*, o.shipping_address, o.gift_note, o.payment_method, o.payment_status,
+                    u.name AS customer_name, u.phone AS customer_phone, u.email AS customer_email
+             FROM order_items oi
+             JOIN orders o ON oi.order_id = o.id
+             JOIN users u ON o.customer_id = u.id
+             WHERE oi.distributor_id = ?
+             ORDER BY oi.id DESC`
+          )
+            .bind(dist.id)
+            .all<Record<string, unknown>>();
+          return json(
+            results.map((it) => ({
+              order_item_id: it.id,
+              order_id: it.order_id,
+              product_name: it.product_name,
+              unit_label: it.unit_label,
+              quantity: it.quantity,
+              base_cost: it.base_cost,
+              fulfillment_status: it.fulfillment_status,
+              customer_name: it.customer_name,
+              customer_phone: it.customer_phone,
+              customer_email: it.customer_email,
+              shipping_address: it.shipping_address,
+              gift_note: it.gift_note,
+              payment_method: it.payment_method,
+              payment_status: it.payment_status,
+            }))
+          );
+        }
+
+        const dispatchMatch = path.match(/^\/api\/distributor\/orders\/(\d+)\/dispatch$/);
+        if (dispatchMatch && method === "PATCH") {
+          const itemId = Number(dispatchMatch[1]);
+          const row = await env.DB.prepare("SELECT id FROM order_items WHERE id = ? AND distributor_id = ?")
+            .bind(itemId, dist.id)
+            .first();
+          if (!row) return err("Order item not found", 404);
+          await env.DB.prepare("UPDATE order_items SET fulfillment_status = 'DISPATCHED' WHERE id = ?").bind(itemId).run();
+          return json({ order_item_id: itemId, fulfillment_status: "DISPATCHED" });
+        }
+
+        if (path === "/api/distributor/payouts" && method === "GET") {
+          const { results: payouts } = await env.DB.prepare("SELECT * FROM payouts WHERE distributor_id = ? ORDER BY id DESC")
+            .bind(dist.id)
+            .all<Record<string, unknown>>();
+          const earnedRow = await env.DB.prepare(
+            "SELECT COALESCE(SUM(base_cost * quantity), 0) as total FROM order_items WHERE distributor_id = ?"
+          )
+            .bind(dist.id)
+            .first<{ total: number }>();
+          const earned = Number(earnedRow?.total || 0);
+          const paid = payouts.filter((p) => p.status === "PAID").reduce((s, p) => s + Number(p.amount || 0), 0);
+          return json({
+            total_earned: Math.round(earned * 100) / 100,
+            total_paid: Math.round(paid * 100) / 100,
+            pending_balance: Math.round(Math.max(0, earned - paid) * 100) / 100,
+            history: payouts,
+          });
+        }
+
+        if (path === "/api/distributor/alerts" && method === "GET") {
+          const { results } = await env.DB.prepare(
+            "SELECT * FROM alerts WHERE recipient_role = 'distributor' AND recipient_id = ? ORDER BY id DESC LIMIT 30"
+          )
+            .bind(dist.id)
+            .all<Record<string, unknown>>();
+          const unread = results.filter((r) => !r.is_read && r.channel === "PORTAL").length;
+          return json({ unread_count: unread, alerts: results });
+        }
+
+        if (path === "/api/distributor/alerts/mark-read" && method === "POST") {
+          await env.DB.prepare("UPDATE alerts SET is_read = 1 WHERE recipient_role = 'distributor' AND recipient_id = ?")
+            .bind(dist.id)
+            .run();
+          return json({ ok: true });
+        }
+      }
+
+      // ─── Admin Panel ─────────────────────────────────────────────────
+      if (path.startsWith("/api/admin/")) {
+        const admin = await getAuthUser(request, env);
+        if (!admin) return err("Authentication required", 401);
+        if (!admin.is_verified || admin.role !== "admin") return err("Admin access required", 403);
+
+        if (path === "/api/admin/overview" && method === "GET") {
+          const rev = await env.DB.prepare("SELECT COALESCE(SUM(total_amount), 0) as v FROM orders").first<{ v: number }>();
+          const ord = await env.DB.prepare("SELECT COUNT(*) as v FROM orders").first<{ v: number }>();
+          const cust = await env.DB.prepare("SELECT COUNT(*) as v FROM users WHERE role = 'customer'").first<{ v: number }>();
+          const dist = await env.DB.prepare("SELECT COUNT(*) as v FROM users WHERE role = 'distributor'").first<{ v: number }>();
+          const { results: cats } = await env.DB.prepare("SELECT slug, name FROM categories").all<{ slug: string; name: string }>();
+          const catSales = [];
+          for (const c of cats) {
+            const r = await env.DB.prepare(
+              "SELECT COALESCE(SUM(unit_price * quantity), 0) as rev, COALESCE(SUM(quantity), 0) as qty FROM order_items WHERE category_slug = ?"
+            )
+              .bind(c.slug)
+              .first<{ rev: number; qty: number }>();
+            catSales.push({
+              category_slug: c.slug,
+              category_name: c.name,
+              revenue: Math.round(Number(r?.rev || 0) * 100) / 100,
+              units_sold: Number(r?.qty || 0),
+              has_sales: Number(r?.qty || 0) > 0,
+            });
+          }
+          const { results: zeroSales } = await env.DB.prepare(
+            "SELECT id, name, category_slug, selling_price FROM products WHERE id NOT IN (SELECT DISTINCT product_id FROM order_items)"
+          ).all();
+          return json({
+            total_revenue: Math.round(Number(rev?.v || 0) * 100) / 100,
+            total_orders: Number(ord?.v || 0),
+            total_customers: Number(cust?.v || 0),
+            total_distributors: Number(dist?.v || 0),
+            category_sales: catSales,
+            zero_sales_products: zeroSales,
+          });
+        }
+
+        if (path === "/api/admin/distributors" && method === "GET") {
+          const { results: dists } = await env.DB.prepare("SELECT * FROM users WHERE role = 'distributor' ORDER BY id DESC").all<DbUser>();
+          const out = [];
+          for (const d of dists) {
+            const e = await env.DB.prepare("SELECT COALESCE(SUM(base_cost * quantity), 0) as v FROM order_items WHERE distributor_id = ?")
+              .bind(d.id)
+              .first<{ v: number }>();
+            const p = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) as v FROM payouts WHERE distributor_id = ? AND status = 'PAID'")
+              .bind(d.id)
+              .first<{ v: number }>();
+            const earned = Number(e?.v || 0);
+            const paid = Number(p?.v || 0);
+            out.push({
+              id: d.id,
+              name: d.name,
+              email: d.email,
+              phone: d.phone,
+              internal_partner_name: d.internal_partner_name,
+              is_verified: Boolean(d.is_verified),
+              is_active: Boolean(d.is_active),
+              total_earned: Math.round(earned * 100) / 100,
+              total_paid: Math.round(paid * 100) / 100,
+              pending_balance: Math.round(Math.max(0, earned - paid) * 100) / 100,
+            });
+          }
+          return json(out);
+        }
+
+        if (path === "/api/admin/distributors" && method === "POST") {
+          const body = await parseJson<{
+            name: string;
+            email: string;
+            phone?: string;
+            password: string;
+            internal_partner_name: string;
+          }>(request);
+          const email = body.email.trim().toLowerCase();
+          if (await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first()) {
+            return err("Email already exists", 400);
+          }
+          const pwdHash = await hashPassword(body.password);
+          const res = await env.DB.prepare(
+            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active, internal_partner_name)
+             VALUES (?, ?, ?, ?, 'distributor', 1, 1, ?)`
+          )
+            .bind(body.name.trim(), email, body.phone || null, pwdHash, body.internal_partner_name.trim())
+            .run();
+          return json({ id: res.meta.last_row_id, message: "Distributor created & activated" });
+        }
+
+        if (path === "/api/admin/products" && method === "GET") {
+          const { results: items } = await env.DB.prepare("SELECT * FROM products ORDER BY id DESC").all<Record<string, unknown>>();
+          const { results: dists } = await env.DB.prepare("SELECT id, name, internal_partner_name FROM users WHERE role = 'distributor'").all<DbUser>();
+          const lookup = new Map(dists.map((d) => [d.id, d.internal_partner_name || d.name]));
+          return json(
+            items.map((p) => ({
+              id: p.id,
+              name: p.name,
+              category_slug: p.category_slug,
+              internal_partner: lookup.get(Number(p.distributor_id)) || "Partner",
+              base_cost: p.base_cost,
+              selling_price: p.selling_price,
+              unit_label: p.unit_label,
+              stock_qty: p.stock_qty,
+              promo_image_url: p.promo_image_url,
+              promo_gif_url: p.promo_gif_url,
+              is_approved: Boolean(p.is_approved),
+              is_active: Boolean(p.is_active),
+            }))
+          );
+        }
+
+        if (path === "/api/admin/products" && method === "POST") {
+          const body = await parseJson<Record<string, unknown>>(request);
+          const name = String(body.name || "").trim();
+          const cat = String(body.category_slug || "sweets-snacks");
+          const price = Number(body.selling_price || 199);
+          const mediaUrl = `/api/media/admin.svg?title=${encodeURIComponent(name)}&cat=${encodeURIComponent(cat)}&price=${encodeURIComponent(`₹${Math.round(price)}`)}`;
+          const res = await env.DB.prepare(
+            `INSERT INTO products (name, description, category_slug, distributor_id, base_cost, selling_price, unit_label, stock_qty, raw_image_url, promo_image_url, promo_gif_url, selected_media_type, is_approved, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'promo_image', 1, 1)`
+          )
+            .bind(name, String(body.description || ""), cat, Number(body.distributor_id), Number(body.base_cost), price, String(body.unit_label || "500g"), Number(body.stock_qty ?? 30), mediaUrl, mediaUrl, mediaUrl)
+            .run();
+          return json({ id: res.meta.last_row_id, message: "Product created & published to BuyMeCart" });
+        }
+
+        const adminProdMatch = path.match(/^\/api\/admin\/products\/(\d+)$/);
+        if (adminProdMatch && method === "PATCH") {
+          const prodId = Number(adminProdMatch[1]);
+          const prod = await env.DB.prepare("SELECT id FROM products WHERE id = ?").bind(prodId).first();
+          if (!prod) return err("Product not found", 404);
+          const body = await parseJson<Record<string, unknown>>(request);
+          const allowed = ["base_cost", "selling_price", "stock_qty", "is_approved", "is_active", "unit_label"];
+          const cols: string[] = [];
+          const vals: unknown[] = [];
+          for (const k of allowed) {
+            if (k in body && body[k] !== undefined) {
+              cols.push(`${k} = ?`);
+              vals.push(typeof body[k] === "boolean" ? (body[k] ? 1 : 0) : body[k]);
+            }
+          }
+          if (cols.length > 0) {
+            await env.DB.prepare(`UPDATE products SET ${cols.join(", ")} WHERE id = ?`).bind(...vals, prodId).run();
+          }
+          const updated = await env.DB.prepare("SELECT id, selling_price, is_approved FROM products WHERE id = ?")
+            .bind(prodId)
+            .first<{ id: number; selling_price: number; is_approved: number }>();
+          return json({ id: updated?.id, selling_price: updated?.selling_price, is_approved: Boolean(updated?.is_approved) });
+        }
+
+        if (path === "/api/admin/orders" && method === "GET") {
+          const { results: orders } = await env.DB.prepare(
+            "SELECT o.*, u.name as customer_name, u.phone as customer_phone, u.email as customer_email FROM orders o JOIN users u ON o.customer_id = u.id ORDER BY o.id DESC"
+          ).all<Record<string, unknown>>();
+          const res = [];
+          for (const o of orders) {
+            const { results: items } = await env.DB.prepare(
+              "SELECT product_name, unit_label, quantity, unit_price, fulfillment_status FROM order_items WHERE order_id = ?"
+            )
+              .bind(o.id)
+              .all();
+            res.push({
+              id: o.id,
+              customer_name: o.customer_name,
+              customer_phone: o.customer_phone,
+              customer_email: o.customer_email,
+              shipping_address: o.shipping_address,
+              gift_note: o.gift_note,
+              total_amount: o.total_amount,
+              payment_method: o.payment_method,
+              payment_status: o.payment_status,
+              order_status: o.order_status,
+              created_at: o.created_at,
+              items,
+            });
+          }
+          return json(res);
+        }
+
+        const adminOrdStatusMatch = path.match(/^\/api\/admin\/orders\/(\d+)\/status$/);
+        if (adminOrdStatusMatch && method === "PATCH") {
+          const orderId = Number(adminOrdStatusMatch[1]);
+          const body = await parseJson<{ order_status: string }>(request);
+          const order = await env.DB.prepare("SELECT id FROM orders WHERE id = ?").bind(orderId).first();
+          if (!order) return err("Order not found", 404);
+          await env.DB.prepare("UPDATE orders SET order_status = ? WHERE id = ?").bind(body.order_status, orderId).run();
+          if (body.order_status === "DELIVERED") {
+            await env.DB.prepare("UPDATE orders SET payment_status = 'PAID' WHERE id = ?").bind(orderId).run();
+          }
+          return json({ order_id: orderId, order_status: body.order_status });
+        }
+
+        if (path === "/api/admin/payouts" && method === "POST") {
+          const body = await parseJson<{ distributor_id: number; amount: number; reference_note?: string }>(request);
+          const dist = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND role = 'distributor'").bind(body.distributor_id).first();
+          if (!dist) return err("Distributor not found", 404);
+          const res = await env.DB.prepare("INSERT INTO payouts (distributor_id, amount, status, reference_note) VALUES (?, ?, 'PAID', ?)")
+            .bind(body.distributor_id, body.amount, body.reference_note || "BuyMeCart Payout")
+            .run();
+          return json({ id: res.meta.last_row_id, amount: body.amount, status: "PAID" });
+        }
+
+        if (path === "/api/admin/alerts" && method === "GET") {
+          const { results } = await env.DB.prepare("SELECT * FROM alerts WHERE recipient_role = 'admin' ORDER BY id DESC LIMIT 40").all<
+            Record<string, unknown>
+          >();
+          const unread = results.filter((r) => !r.is_read && r.channel === "PORTAL").length;
+          return json({ unread_count: unread, alerts: results });
+        }
+
+        if (path === "/api/admin/alerts/mark-read" && method === "POST") {
+          await env.DB.prepare("UPDATE alerts SET is_read = 1 WHERE recipient_role = 'admin'").run();
+          return json({ ok: true });
+        }
+
+        if (path === "/api/admin/settings" && method === "GET") {
+          const { results } = await env.DB.prepare("SELECT key, value FROM app_settings").all<{ key: string; value: string }>();
+          return json(Object.fromEntries(results.map((r) => [r.key, r.value])));
+        }
+
+        if (path === "/api/admin/settings" && method === "POST") {
+          const body = await parseJson<{ settings: Record<string, string> }>(request);
+          const entries = Object.entries(body.settings || {});
+          if (entries.length > 0) {
+            await env.DB.batch(
+              entries.map(([k, v]) => env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)").bind(k, String(v)))
+            );
+          }
+          return json({ saved: entries.length });
+        }
+
+        if (path === "/api/admin/rate-card/export" && method === "GET") {
+          const { results } = await env.DB.prepare("SELECT * FROM products ORDER BY id ASC").all<Record<string, unknown>>();
+          const lines = [
+            "Product ID,Product Name,Category,Unit,Base Cost,Selling Price,Stock,Approved",
+            ...results.map((p) =>
+              [p.id, `"${String(p.name).replace(/"/g, '""')}"`, p.category_slug, p.unit_label, p.base_cost, p.selling_price, p.stock_qty, Boolean(p.is_approved)].join(",")
+            ),
+          ];
+          return new Response(lines.join("\n"), {
+            headers: {
+              "Content-Type": "text/csv; charset=utf-8",
+              "Content-Disposition": "attachment; filename=buymecart_rate_card.csv",
+              ...CORS_HEADERS,
+            },
+          });
+        }
+
+        if (path === "/api/admin/monthly-export" && method === "GET") {
+          const targetMonth = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+          const { results: orders } = await env.DB.prepare("SELECT * FROM orders WHERE substr(created_at, 1, 7) = ? ORDER BY id DESC")
+            .bind(targetMonth)
+            .all<Record<string, unknown>>();
+          const lines = [
+            "Order ID,Date,Payment Method,Payment Status,Order Status,Total (INR)",
+            ...orders.map((o) => [o.id, o.created_at, o.payment_method, o.payment_status, o.order_status, o.total_amount].join(",")),
+          ];
+          return new Response(lines.join("\n"), {
+            headers: {
+              "Content-Type": "text/csv; charset=utf-8",
+              "Content-Disposition": `attachment; filename=buymecart_ca_audit_${targetMonth}.csv`,
+              ...CORS_HEADERS,
+            },
+          });
+        }
+      }
+
+      return err("Not found", 404);
+    } catch (e) {
+      return err(e instanceof Error ? e.message : "Internal server error", 500);
+    }
+  },
+};
