@@ -22,7 +22,7 @@ export default function PaymentGatewayPage() {
   const { user, token, cart, cartTotal, clearCart } = useApp();
   const [gw, setGw] = useState<GatewayInfo>({ provider: "Razorpay / UPI", mode: "TEST", upi_vpa: "buymecart@okicici" });
   const [method, setMethod] = useState<"UPI" | "CARD" | "NETBANKING" | "COD">("UPI");
-  const [address, setAddress] = useState("42 MG Road, Sector 14, Gurugram");
+  const [address, setAddress] = useState("Golghar Main Road, Gorakhpur, UP 273001");
   const [giftNote, setGiftNote] = useState("");
   const [upiId, setUpiId] = useState("");
   const [cardNum, setCardNum] = useState("");

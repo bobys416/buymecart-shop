@@ -34,7 +34,7 @@ export function SavedAddressSelector({ value, onChange, compact = false }: Saved
     try {
       const list = await apiFetch<SavedAddress[]>("/api/addresses", {}, token);
       setAddresses(list);
-      if (list.length > 0 && (!value || value === "42 MG Road, Sector 14, Gurugram")) {
+      if (list.length > 0 && (!value || value === "Golghar Main Road, Gorakhpur, UP 273001")) {
         const first = list[0];
         onChange(`${first.full_address} (${first.pincode})`);
       }

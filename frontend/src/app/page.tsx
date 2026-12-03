@@ -73,7 +73,7 @@ const POLICY_COPY: Record<string, { title: string; body: string }> = {
   },
   contact: {
     title: "Contact & Support",
-    body: "Email: info@buymecart.in | Phone: +91 8953241907 (Mon–Sat, 9 AM – 8 PM IST) | Dispatch Hub: Sector 14, Gurugram, Haryana.",
+    body: "Email: info@buymecart.in | Phone: +91 8953241907 (Mon–Sat, 9 AM – 8 PM IST) | Hubs: Gorakhpur & Lucknow, Uttar Pradesh.",
   },
   refund: {
     title: "No Return Policy",
@@ -385,7 +385,7 @@ function StorefrontContent() {
         {[
           { icon: Star, title: "4.8 Rating", sub: "Verified Buyers" },
           { icon: Package, title: "10,000+ Orders", sub: "Delivered Safely" },
-          { icon: Truck, title: "Pan-India Delivery", sub: "100+ Cities" },
+          { icon: Truck, title: "1-Day Delivery", sub: "Gorakhpur & Lucknow" },
           { icon: Gift, title: "5,000+ Gift Hampers", sub: "Festive & Corporate" },
           { icon: Lock, title: "Secure Payments", sub: "UPI, Cards & COD" },
         ].map((item) => {
@@ -580,8 +580,8 @@ function StorefrontContent() {
         </div>
         <div className="grid gap-4 md:grid-cols-3">
           {[
-            { name: "Rohan Mehta · Gurugram", item: "Kaju Katli Royale", text: "Freshly packed, arrived before Diwali, and tasted like it came straight from the halwai counter." },
-            { name: "Priya Nair · Bengaluru", item: "Punjabi Mango Achar", text: "Authentic cold-pressed mustard oil flavor and zero leakage in transit. Ordered 3 jars for family." },
+            { name: "Rohan Mehta · Gorakhpur", item: "Kaju Katli Royale", text: "Freshly packed, delivered the very next day in Gorakhpur, and tasted like it came straight from the halwai counter." },
+            { name: "Priya Nair · Lucknow", item: "Punjabi Mango Achar", text: "Authentic cold-pressed mustard oil flavor and zero leakage in transit. Ordered 3 jars for family." },
             { name: "Ankit Verma · Mumbai", item: "Festive Celebration Hamper", text: "Used the custom gift note option for our office team — packaging looked premium right out of the box." },
           ].map((r) => (
             <div key={r.name} className="rounded-2xl border border-white/15 bg-[#0f2347]/80 p-5 space-y-2">
@@ -646,7 +646,7 @@ function StorefrontContent() {
               BuyMe<span className="text-orange-400">Cart</span>
             </div>
             <p className="text-blue-200/80">
-              Curated Indian sweets, homemade pickles, festive gifts &amp; kids STEM toys delivered Pan-India.
+              Curated sweets, homemade pickles, festive gifts &amp; kids STEM toys — 1-day delivery in Gorakhpur &amp; Lucknow.
             </p>
             <div className="flex items-center gap-1.5 text-emerald-400 font-bold">
               <ShieldCheck className="h-4 w-4" /> Quality Checked · 1-Day Delivery

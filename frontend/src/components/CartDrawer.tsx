@@ -10,7 +10,7 @@ import { SavedAddressSelector } from "@/components/SavedAddressSelector";
 export function CartDrawer() {
   const { cart, cartOpen, setCartOpen, updateQty, clearCart, cartTotal, user, token } = useApp();
   const [paymentMethod, setPaymentMethod] = useState<"ONLINE" | "COD">("ONLINE");
-  const [address, setAddress] = useState("42 MG Road, Sector 14, Gurugram");
+  const [address, setAddress] = useState("Golghar Main Road, Gorakhpur, UP 273001");
   const [giftNote, setGiftNote] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

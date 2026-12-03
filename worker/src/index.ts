@@ -224,10 +224,11 @@ export default {
         if (!/^\d{6}$/.test(pin)) {
           return json({ serviceable: false, pincode: pin, message: "Enter a valid 6-digit Indian pincode" });
         }
+        const isCoreZone = pin.startsWith("273") || pin.startsWith("226");
         return json({
           serviceable: true,
           pincode: pin,
-          delivery_eta: "1-Day Delivery Available",
+          delivery_eta: isCoreZone ? "1-Day Delivery (Gorakhpur / Lucknow Hub)" : "1-Day Express Delivery Available",
           cod_available: true,
         });
       }

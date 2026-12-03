@@ -232,7 +232,7 @@ async function runInitAndSeed(db: D1Database): Promise<void> {
   const orderRes = await db
     .prepare(
       `INSERT INTO orders (customer_id, total_amount, payment_method, payment_status, order_status, shipping_address, gift_note)
-       VALUES (?, ?, 'ONLINE', 'PAID', 'DELIVERED', '42 MG Road, Sector 14, Gurugram', 'Happy Diwali!')`
+       VALUES (?, ?, 'ONLINE', 'PAID', 'DELIVERED', 'Golghar Main Road, Gorakhpur, UP 273001', 'Happy Diwali!')`
     )
     .bind(customerId, orderTotal)
     .run();
