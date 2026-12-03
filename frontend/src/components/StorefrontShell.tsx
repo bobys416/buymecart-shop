@@ -27,10 +27,10 @@ export function StorefrontShell({ children }: { children: React.ReactNode }) {
         target="_blank"
         rel="noopener noreferrer"
         aria-label="Chat on WhatsApp"
-        className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full bg-emerald-600 px-4 py-3 text-xs font-extrabold text-white shadow-[0_10px_30px_rgba(5,150,105,0.45)] transition hover:scale-105 hover:bg-emerald-500"
+        className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full bg-emerald-600 px-3.5 py-2.5 text-xs font-extrabold text-white shadow-[0_10px_28px_rgba(5,150,105,0.45)] transition hover:scale-105 hover:bg-emerald-500"
       >
-        <MessageCircle className="h-5 w-5" />
-        <span className="hidden sm:inline">WhatsApp Support</span>
+        <MessageCircle className="h-4 w-4" />
+        <span className="hidden sm:inline">WhatsApp</span>
       </a>
     </>
   );

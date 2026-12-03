@@ -338,7 +338,7 @@ function StorefrontContent() {
                 Shop Collection <ArrowRight className="h-4 w-4" />
               </a>
               <a
-                href="#best-sellers"
+                href={products.length > 4 ? "#best-sellers" : "#featured-products"}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 py-3 text-sm font-bold text-white transition hover:bg-white/20"
               >
                 Best Sellers
@@ -347,14 +347,34 @@ function StorefrontContent() {
           </div>
 
           <div className="flex justify-center md:col-span-5">
-            <div className="relative w-full max-w-sm rounded-3xl border border-orange-400/25 bg-[#071329]/80 p-5 text-center shadow-2xl backdrop-blur-xl">
-              <img
-                src="/buymecart-logo.jpg"
-                alt="BuyMeCart"
-                className="mx-auto h-36 w-auto rounded-2xl object-contain shadow-lg"
-              />
+            <div className="relative w-full max-w-sm rounded-3xl border border-orange-400/25 bg-[#071329]/85 p-4 shadow-2xl backdrop-blur-xl space-y-3">
+              <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-orange-300">
+                <span>Fresh Today</span>
+                <span className="text-emerald-400">● Dispatching Now</span>
+              </div>
+              {products.length > 0 ? (
+                <div className="grid grid-cols-3 gap-2">
+                  {products.slice(0, 3).map((item) => (
+                    <a key={item.id} href="#featured-products" className="group block overflow-hidden rounded-2xl border border-white/15 bg-[#0f2347] p-1.5 transition hover:border-orange-400/60">
+                      <img
+                        src={mediaUrl(item.display_image_url)}
+                        alt={item.name}
+                        className="aspect-square w-full rounded-xl object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                      <div className="mt-1 truncate text-[10px] font-bold text-white">{item.name}</div>
+                      <div className="text-[10px] font-extrabold text-orange-300">₹{item.selling_price}</div>
+                    </a>
+                  ))}
+                </div>
+              ) : (
+                <img
+                  src="/buymecart-icon.jpg"
+                  alt="BuyMeCart"
+                  className="mx-auto h-32 w-32 rounded-2xl object-cover shadow-lg ring-2 ring-orange-400/50"
+                />
+              )}
               {offers[0] && (
-                <div className="mt-4 rounded-2xl border border-orange-400/30 bg-orange-500/15 px-3 py-2 text-xs">
+                <div className="rounded-2xl border border-orange-400/30 bg-orange-500/15 px-3 py-2 text-center text-xs">
                   <div className="font-extrabold text-orange-300">{offers[0].badge_text}</div>
                   <div className="mt-0.5 font-semibold text-white">{offers[0].title}</div>
                 </div>
@@ -384,8 +404,8 @@ function StorefrontContent() {
         })}
       </section>
 
-      {/* 3. BEST SELLERS */}
-      {bestSellers.length > 0 && !wishOnly && !searchQuery && (
+      {/* 3. BEST SELLERS (Shown when catalog has >4 items to avoid duplicating Featured grid) */}
+      {products.length > 4 && !wishOnly && !searchQuery && (
         <section id="best-sellers" className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -501,7 +521,15 @@ function StorefrontContent() {
           </div>
         ) : (
           <>
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              className={`grid gap-5 sm:grid-cols-2 ${
+                paginatedProducts.length === 3
+                  ? "lg:grid-cols-3"
+                  : paginatedProducts.length === 2
+                  ? "lg:grid-cols-2"
+                  : "lg:grid-cols-4"
+              }`}
+            >
               {paginatedProducts.map(renderProductCard)}
             </div>
             {totalPages > 1 && (

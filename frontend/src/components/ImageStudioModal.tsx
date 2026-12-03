@@ -16,6 +16,7 @@ export default function ImageStudioModal({ file, onCancel, onConfirm }: ImageStu
   const imgRef = useRef<HTMLImageElement | null>(null);
 
   const [loaded, setLoaded] = useState(false);
+  const [fitMode, setFitMode] = useState<"cover" | "contain">("cover");
   const [zoom, setZoom] = useState(1);
   const [offsetX, setOffsetX] = useState(0);
   const [offsetY, setOffsetY] = useState(0);
@@ -74,7 +75,10 @@ export default function ImageStudioModal({ file, onCancel, onConfirm }: ImageStu
     wctx.filter = `brightness(${brightness}%) contrast(${contrast}%)`;
     wctx.translate(size / 2 + (offsetX / 100) * size, size / 2 + (offsetY / 100) * size);
     wctx.rotate((rotation * Math.PI) / 180);
-    const baseScale = Math.min(size / img.width, size / img.height) * zoom;
+    const baseScale =
+      (fitMode === "cover"
+        ? Math.max(size / img.width, size / img.height)
+        : Math.min(size / img.width, size / img.height)) * zoom;
     const dw = img.width * baseScale;
     const dh = img.height * baseScale;
     wctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
@@ -149,7 +153,10 @@ export default function ImageStudioModal({ file, onCancel, onConfirm }: ImageStu
         ctx.save();
         ctx.translate(sample.width / 2 + (offsetX / 100) * sample.width, sample.height / 2 + (offsetY / 100) * sample.height);
         ctx.rotate((rotation * Math.PI) / 180);
-        const baseScale = Math.min(sample.width / imgRef.current.width, sample.height / imgRef.current.height) * zoom;
+        const baseScale =
+          (fitMode === "cover"
+            ? Math.max(sample.width / imgRef.current.width, sample.height / imgRef.current.height)
+            : Math.min(sample.width / imgRef.current.width, sample.height / imgRef.current.height)) * zoom;
         const dw = imgRef.current.width * baseScale;
         const dh = imgRef.current.height * baseScale;
         ctx.drawImage(imgRef.current, -dw / 2, -dh / 2, dw, dh);
@@ -252,13 +259,22 @@ export default function ImageStudioModal({ file, onCancel, onConfirm }: ImageStu
                 <span className="flex items-center gap-1.5 font-extrabold text-orange-300">
                   <Sliders className="h-3.5 w-3.5" /> Adjust Image
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setRotation((r) => (r + 90) % 360)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[11px] font-bold hover:bg-white/20"
-                >
-                  <RotateCw className="h-3 w-3" /> Rotate 90°
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFitMode((m) => (m === "cover" ? "contain" : "cover"))}
+                    className="rounded-lg bg-orange-500/20 px-2 py-1 text-[11px] font-bold text-orange-300 hover:bg-orange-500/35"
+                  >
+                    {fitMode === "cover" ? "Fill Square" : "Fit Inside"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRotation((r) => (r + 90) % 360)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[11px] font-bold hover:bg-white/20"
+                  >
+                    <RotateCw className="h-3 w-3" /> Rotate 90°
+                  </button>
+                </div>
               </div>
 
               <label className="block">
