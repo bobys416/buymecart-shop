@@ -460,27 +460,19 @@ export default function AuthPage() {
             </form>
           )}
 
-          {(mode === "login" || mode === "register") && (
+          {(mode === "login" || mode === "register") && (googleClientId || msClientId) && (
             <div className="border-t border-white/15 pt-4 text-center space-y-2.5">
               <div className="text-[11px] font-bold uppercase tracking-wider text-blue-200/70">Or continue with</div>
-              {googleClientId ? (
-                <div id="google-signin-btn" className="flex justify-center" />
-              ) : (
+              {googleClientId && <div id="google-signin-btn" className="flex justify-center" />}
+              {msClientId && (
                 <button
                   type="button"
-                  onClick={() => setError("Add Google OAuth Client ID in Admin Settings to activate Google Sign-In.")}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-white px-4 py-2.5 text-xs font-extrabold text-slate-800 shadow hover:bg-slate-100"
+                  onClick={handleMicrosoftLogin}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-[#17315e] px-4 py-2.5 text-xs font-extrabold text-white shadow hover:bg-[#1e407a]"
                 >
-                  Continue with Google
+                  Continue with Microsoft
                 </button>
               )}
-              <button
-                type="button"
-                onClick={handleMicrosoftLogin}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-[#17315e] px-4 py-2.5 text-xs font-extrabold text-white shadow hover:bg-[#1e407a]"
-              >
-                Continue with Microsoft
-              </button>
             </div>
           )}
 
