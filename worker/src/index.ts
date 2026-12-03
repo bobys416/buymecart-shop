@@ -301,9 +301,14 @@ export default {
         }>();
         const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
         return json({
-          provider: cfg.pg_provider || "Razorpay / UPI",
-          mode: cfg.pg_mode || "TEST",
+          provider: cfg.pg_provider || "Bank Payment Gateway / UPI",
+          mode: cfg.pg_mode || "LIVE",
           upi_vpa: cfg.pg_upi_vpa || "buymecart@okicici",
+          bank_name: cfg.pg_bank_name || "",
+          account_name: cfg.pg_account_name || "BuyMeCart",
+          account_no: cfg.pg_account_no || "",
+          ifsc: cfg.pg_ifsc || "",
+          gateway_url: cfg.pg_gateway_url || "",
         });
       }
 

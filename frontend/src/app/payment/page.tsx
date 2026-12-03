@@ -10,6 +10,11 @@ interface GatewayInfo {
   provider: string;
   mode: string;
   upi_vpa: string;
+  bank_name?: string;
+  account_name?: string;
+  account_no?: string;
+  ifsc?: string;
+  gateway_url?: string;
 }
 
 export default function PaymentGatewayPage() {
@@ -197,8 +202,27 @@ export default function PaymentGatewayPage() {
             )}
 
             {method === "NETBANKING" && (
-              <div className="rounded-2xl border border-white/15 bg-white/10 p-4 space-y-2 text-xs">
-                <label className="block font-bold text-orange-300">Select Your Bank</label>
+              <div className="rounded-2xl border border-white/15 bg-white/10 p-4 space-y-2.5 text-xs">
+                <label className="block font-bold text-orange-300">Bank Payment Gateway / NetBanking</label>
+                {gw.account_no && (
+                  <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3 text-[11px] text-emerald-100 space-y-0.5">
+                    <div className="font-extrabold text-emerald-300">Merchant Bank Details</div>
+                    <div>Account Name: <strong>{gw.account_name || "BuyMeCart"}</strong></div>
+                    {gw.bank_name && <div>Bank: <strong>{gw.bank_name}</strong></div>}
+                    <div>Account No: <strong className="font-mono">{gw.account_no}</strong></div>
+                    {gw.ifsc && <div>IFSC: <strong className="font-mono">{gw.ifsc}</strong></div>}
+                  </div>
+                )}
+                {gw.gateway_url && (
+                  <a
+                    href={gw.gateway_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-orange-600"
+                  >
+                    Open Bank Payment Portal →
+                  </a>
+                )}
                 <select
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}

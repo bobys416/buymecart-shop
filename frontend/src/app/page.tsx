@@ -53,16 +53,16 @@ const FAQS = [
     a: "All sweets and snacks are prepared in small daily batches by verified makers and sealed in food-grade, tamper-evident packaging before dispatch.",
   },
   {
-    q: "Do you offer Cash on Delivery (COD) and Pan-India shipping?",
-    a: "Yes! We ship across 100+ Indian cities with both Cash on Delivery (COD) and secure Online UPI/Card payments. Orders over ₹499 qualify for free delivery.",
+    q: "Do you offer Cash on Delivery (COD) and 1-day delivery?",
+    a: "Yes! We offer 1-day delivery with both Cash on Delivery (COD) and secure Online Bank/UPI/Card payments. Orders over ₹499 qualify for free delivery.",
   },
   {
     q: "Can I add a custom gift note for festivals or birthdays?",
     a: "Yes, every order supports a personalized Gift Note at checkout, and our Gift Hampers arrive in ready-to-gift premium boxes.",
   },
   {
-    q: "What is your refund or replacement policy?",
-    a: "If any item arrives damaged or incorrect, reach out within 24 hours on WhatsApp or info@buymecart.in for a fast replacement or full refund.",
+    q: "What is your return policy?",
+    a: "We do not accept returns. All items are fresh, quality-checked before dispatch, and delivered via 1-day delivery.",
   },
 ];
 
@@ -73,27 +73,23 @@ const POLICY_COPY: Record<string, { title: string; body: string }> = {
   },
   contact: {
     title: "Contact & Support",
-    body: "Email: info@buymecart.in | WhatsApp / Call: +91 8953241907 (Mon–Sat, 9 AM – 8 PM IST) | Dispatch Hub: Sector 14, Gurugram, Haryana.",
+    body: "Email: info@buymecart.in | Phone: +91 8953241907 (Mon–Sat, 9 AM – 8 PM IST) | Dispatch Hub: Sector 14, Gurugram, Haryana.",
   },
   refund: {
-    title: "Refund & Replacement Policy",
-    body: "We offer a 100% replacement or refund guarantee for damaged, leaked, or incorrect items reported within 24 hours of delivery with order ID and photo proof at info@buymecart.in.",
+    title: "No Return Policy",
+    body: "We do not accept returns. Because our sweets, pickles, and curated items are fresh and delivered via 1-day delivery, every order is thoroughly quality-checked before dispatch.",
   },
   privacy: {
     title: "Privacy Policy",
     body: "Your personal details, addresses, and order history are encrypted and used strictly for order fulfillment and delivery updates. We never sell customer data to third parties.",
   },
   shipping: {
-    title: "Shipping Policy",
-    body: "Most orders ship the next business day (Ships Tomorrow). Delivery takes 2–5 business days across India. Orders ₹499+ enjoy FREE shipping; orders below ₹499 have a flat ₹49 fee.",
+    title: "1-Day Delivery & Shipping Policy",
+    body: "We offer 1-day delivery on all orders after quality check. Orders ₹499+ enjoy FREE 1-day delivery; orders below ₹499 have a flat ₹49 fee.",
   },
   terms: {
     title: "Terms of Service",
-    body: "By placing an order on BuyMeCart, you agree to provide accurate delivery details and verify COD orders when contacted. Prices are inclusive of applicable GST.",
-  },
-  fssai: {
-    title: "FSSAI & GST Information",
-    body: "BuyMeCart Foods & Gifting Pvt. Ltd. · FSSAI Lic. No.: 10824005001289 · GSTIN: 06AABCB9182K1Z4 · All food items comply with FSSAI hygiene and packaging standards.",
+    body: "By placing an order on BuyMeCart, you agree to provide accurate delivery details, note our no-return policy on fresh 1-day delivery items, and complete payment/quality verification.",
   },
 };
 
@@ -233,7 +229,7 @@ function StorefrontContent() {
           </button>
 
           <span className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 rounded-full bg-emerald-600/95 px-2.5 py-0.5 text-[10px] font-bold text-white shadow">
-            <Truck className="h-3 w-3" /> Ships Tomorrow
+            <Truck className="h-3 w-3" /> 1-Day Delivery
           </span>
         </div>
 
@@ -653,7 +649,7 @@ function StorefrontContent() {
               Curated Indian sweets, homemade pickles, festive gifts &amp; kids STEM toys delivered Pan-India.
             </p>
             <div className="flex items-center gap-1.5 text-emerald-400 font-bold">
-              <ShieldCheck className="h-4 w-4" /> FSSAI &amp; Quality Verified
+              <ShieldCheck className="h-4 w-4" /> Quality Checked · 1-Day Delivery
             </div>
           </div>
 
@@ -661,27 +657,24 @@ function StorefrontContent() {
             <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Company</div>
             <button onClick={() => setPolicyKey("about")} className="block hover:text-orange-300">About Us</button>
             <button onClick={() => setPolicyKey("contact")} className="block hover:text-orange-300">Contact Us</button>
-            <button onClick={() => setPolicyKey("fssai")} className="block hover:text-orange-300">FSSAI &amp; GST Info</button>
           </div>
 
           <div className="space-y-1.5">
             <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Policies</div>
-            <button onClick={() => setPolicyKey("shipping")} className="block hover:text-orange-300">Shipping Policy</button>
-            <button onClick={() => setPolicyKey("refund")} className="block hover:text-orange-300">Refund Policy</button>
+            <button onClick={() => setPolicyKey("shipping")} className="block hover:text-orange-300">1-Day Delivery Policy</button>
+            <button onClick={() => setPolicyKey("refund")} className="block hover:text-orange-300">No Return Policy</button>
             <button onClick={() => setPolicyKey("privacy")} className="block hover:text-orange-300">Privacy Policy</button>
             <button onClick={() => setPolicyKey("terms")} className="block hover:text-orange-300">Terms of Service</button>
           </div>
 
           <div className="space-y-1.5">
-            <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Support &amp; Compliance</div>
+            <div className="font-extrabold text-white uppercase tracking-wider text-[11px]">Support</div>
             <a href="mailto:info@buymecart.in" className="block font-bold text-orange-300 hover:underline">
               info@buymecart.in
             </a>
             <a href="tel:+918953241907" className="block font-bold text-emerald-300 hover:underline">
-              +91 89532 41907 (WhatsApp &amp; Call)
+              +91 89532 41907
             </a>
-            <div className="text-blue-200/75">FSSAI Lic: 10824005001289</div>
-            <div className="text-blue-200/75">GSTIN: 06AABCB9182K1Z4</div>
           </div>
         </div>
         <div className="mt-6 border-t border-white/10 pt-4 text-center text-[11px] text-blue-200/60">
