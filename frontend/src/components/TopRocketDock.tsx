@@ -36,21 +36,13 @@ export function TopRocketDock() {
   return (
     <header className="relative z-40 mx-auto max-w-[1440px] px-3 pt-3 md:sticky md:top-3 md:z-50 md:px-6 md:pt-0">
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-orange-400/25 bg-[#0a1933]/95 px-3.5 py-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.38)] backdrop-blur-2xl sm:px-5">
-        {/* Logo */}
-        <Link href="/" className="order-1 flex items-center gap-2.5 group">
+        {/* Full BuyMeCart Logo */}
+        <Link href="/" className="order-1 flex items-center group">
           <img
-            src="/buymecart-icon.jpg"
+            src="/buymecart-logo.jpg"
             alt="BuyMeCart"
-            className="h-9 w-9 rounded-xl object-cover shadow-md ring-2 ring-orange-400/70 transition-transform duration-200 group-hover:scale-105 sm:h-10 sm:w-10"
+            className="h-10 w-auto rounded-xl bg-white/95 px-2 py-0.5 object-contain shadow-md ring-1 ring-orange-400/50 transition-transform duration-200 group-hover:scale-105 sm:h-12"
           />
-          <div className="leading-tight">
-            <span className="block text-base font-extrabold tracking-tight text-white">
-              BuyMe<span className="text-orange-400">Cart</span>
-            </span>
-            <span className="block text-[9px] font-semibold uppercase tracking-wider text-blue-200/80">
-              Curated Indian Store
-            </span>
-          </div>
         </Link>
 
         {/* Prominent Search Bar */}
