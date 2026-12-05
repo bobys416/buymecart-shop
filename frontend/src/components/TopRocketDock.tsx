@@ -55,7 +55,7 @@ export function TopRocketDock() {
 
   return (
     <header className="relative z-40 border-b border-[var(--border)] bg-[var(--surface)]/95 shadow-[var(--shadow-sm)] backdrop-blur-xl md:sticky md:top-0 md:z-50">
-      <div className="mx-auto max-w-[1200px] px-3 py-2.5 md:px-6">
+      <div className="mx-auto w-full max-w-[1440px] px-3 py-2.5 sm:px-4 lg:px-6">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Logo (Transparent / Clean Fit) */}
           <Link href="/" className="order-1 flex items-center gap-2 group" aria-label="BuyMeCart Home">

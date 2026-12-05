@@ -22,7 +22,7 @@ export function StorefrontShell({ children }: { children: React.ReactNode }) {
       <WelcomeModal />
       <TopRocketDock />
       <CartDrawer />
-      <main id="main-content" className="mx-auto max-w-[1200px] px-3 py-5 pb-24 md:px-6 md:pb-10">
+      <main id="main-content" className="mx-auto w-full max-w-[1440px] px-3 py-5 pb-24 sm:px-4 lg:px-6 md:pb-10">
         {children}
       </main>
 
