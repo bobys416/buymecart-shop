@@ -61,23 +61,23 @@ const FAQS = [
     a: "Yes, every order supports a personalized Gift Note at checkout, and our Gift Hampers arrive in ready-to-gift premium boxes.",
   },
   {
-    q: "What is your return policy?",
-    a: "We do not accept returns. All items are fresh, quality-checked before dispatch, and delivered via 1-day delivery.",
+    q: "What is your return & replacement policy?",
+    a: "Food items are non-returnable, but if an item arrives damaged or incorrect, message us within 24 hours with a photo at info@buymecart.in and we'll replace or refund it.",
   },
 ];
 
 const POLICY_COPY: Record<string, { title: string; body: string }> = {
   about: {
     title: "About BuyMeCart",
-    body: "BuyMeCart is a curated Indian D2C marketplace connecting families with verified makers of authentic mithai, homemade pickles, festive gift hampers, and kids STEM toys — all under one trusted quality standard.",
+    body: "BuyMeCart brings fresh sweets, homemade pickles, festive gifts, and toys from trusted local makers to families in Gorakhpur & Lucknow with 1-day delivery.",
   },
   contact: {
     title: "Contact & Support",
-    body: "Email: info@buymecart.in (Mon–Sat, 9 AM – 8 PM IST) | Hubs: Gorakhpur & Lucknow, Uttar Pradesh.",
+    body: "Email: info@buymecart.in (Mon–Sat, 9 AM – 8 PM IST) | Delivery Hubs: Gorakhpur & Lucknow, Uttar Pradesh.",
   },
   refund: {
-    title: "No Return Policy",
-    body: "We do not accept returns. Because our sweets, pickles, and curated items are fresh and delivered via 1-day delivery, every order is thoroughly quality-checked before dispatch.",
+    title: "Return, Damage & Refund Policy",
+    body: "Food items are non-returnable, but if an item arrives damaged or wrong, message us within 24 hours with a photo at info@buymecart.in and we'll replace or refund it.",
   },
   privacy: {
     title: "Privacy Policy",
@@ -118,6 +118,9 @@ function StorefrontContent() {
   const [newRating, setNewRating] = useState(5);
   const [newComment, setNewComment] = useState("");
   const [reviewMsg, setReviewMsg] = useState<string | null>(null);
+  const [realReviews, setRealReviews] = useState<
+    { id: number; user_name: string; rating: number; comment: string; created_at: string; product_name: string; verified_purchase: number }[]
+  >([]);
 
   useEffect(() => {
     setActiveCat(searchParams.get("cat") || "all");
@@ -126,6 +129,11 @@ function StorefrontContent() {
   useEffect(() => {
     apiFetch<Category[]>("/api/storefront/categories").then(setCategories).catch(() => {});
     apiFetch<OfferBanner[]>("/api/storefront/offers").then(setOffers).catch(() => {});
+    apiFetch<
+      { id: number; user_name: string; rating: number; comment: string; created_at: string; product_name: string; verified_purchase: number }[]
+    >("/api/storefront/reviews")
+      .then(setRealReviews)
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -301,7 +309,7 @@ function StorefrontContent() {
           <div className="space-y-5 md:col-span-7">
             <div className="inline-flex items-center gap-2 rounded-full border border-orange-400/35 bg-orange-500/15 px-3.5 py-1 text-xs font-extrabold text-orange-300">
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Trusted by 10,000+ Families Across India</span>
+              <span>Naya launch: Gorakhpur &amp; Lucknow mein 1-day delivery</span>
             </div>
 
             <h1 className="text-3xl font-extrabold leading-tight tracking-tight sm:text-5xl">
@@ -310,7 +318,7 @@ function StorefrontContent() {
             </h1>
 
             <p className="max-w-xl text-sm leading-relaxed text-blue-100/85 sm:text-base">
-              Handpicked daily batches from verified Indian makers — sealed for freshness, packed for gifting, and delivered straight to your doorstep.
+              Ghar jaisa swaad, chhote batches mein — sealed for freshness, packed for gifting, and delivered in 1 day across Gorakhpur &amp; Lucknow.
             </p>
 
             {/* 4 Instant Trust Chips */}
@@ -380,14 +388,13 @@ function StorefrontContent() {
         </div>
       </section>
 
-      {/* 2. TRUST METRICS BAR */}
-      <section className="grid grid-cols-2 gap-3 rounded-3xl border border-white/15 bg-[#0f2347]/80 p-4 text-center shadow-lg backdrop-blur-xl sm:grid-cols-3 lg:grid-cols-5">
+      {/* 2. TRUST STRIP (4 honest highlights) */}
+      <section className="grid grid-cols-2 gap-3 rounded-3xl border border-white/15 bg-[#0f2347]/80 p-4 text-center shadow-lg backdrop-blur-xl lg:grid-cols-4">
         {[
-          { icon: Star, title: "4.8 Rating", sub: "Verified Buyers" },
-          { icon: Package, title: "10,000+ Orders", sub: "Delivered Safely" },
+          { icon: Sparkles, title: "Fresh Dispatch", sub: "Small Daily Batches" },
+          { icon: CheckCircle2, title: "COD Available", sub: "Pay at Your Doorstep" },
           { icon: Truck, title: "1-Day Delivery", sub: "Gorakhpur & Lucknow" },
-          { icon: Gift, title: "5,000+ Gift Hampers", sub: "Festive & Corporate" },
-          { icon: Lock, title: "Secure Payments", sub: "UPI, Cards & COD" },
+          { icon: Lock, title: "Secure Payments", sub: "UPI, Cards & NetBanking" },
         ].map((item) => {
           const Icon = item.icon;
           return (
@@ -551,51 +558,56 @@ function StorefrontContent() {
         )}
       </section>
 
-      {/* 6. WHY FAMILIES LOVE BUYMECART (Real Metrics Social Proof) */}
+      {/* 6. WHY BUYMECART (Qualitative, Honest Commitments) */}
       <section className="rounded-3xl border border-white/15 bg-[#0f2347]/80 p-6 shadow-xl backdrop-blur-xl md:p-8">
         <div className="text-center">
-          <h2 className="text-2xl font-extrabold text-white">Why Families Love BuyMeCart</h2>
-          <p className="mt-1 text-xs text-blue-200/80">Consistent quality, transparent pricing, and dependable delivery</p>
+          <h2 className="text-2xl font-extrabold text-white">Why Choose BuyMeCart</h2>
+          <p className="mt-1 text-xs text-blue-200/80">Ghar jaisa swaad, chhote batches mein — bina kisi compromise ke</p>
         </div>
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[
-            { metric: "10,000+", label: "Orders Delivered" },
-            { metric: "4.8 ★", label: "Average Rating" },
-            { metric: "95%", label: "Repeat Customers" },
-            { metric: "100+", label: "Cities Served Across India" },
+            { title: "Small Daily Batches", sub: "Fresh mithai & pickles prepared in small batches, never warehoused for weeks." },
+            { title: "Hygienic Packing", sub: "Tamper-evident, food-grade sealing that locks in aroma and crunch." },
+            { title: "1-Day Local Delivery", sub: "Direct dispatch across Gorakhpur & Lucknow so sweets reach fresh." },
+            { title: "Gift-Ready & Custom Notes", sub: "Add a personal message on any order for festivals and family occasions." },
           ].map((m) => (
-            <div key={m.label} className="rounded-2xl border border-white/10 bg-[#0a1933]/80 p-5 text-center">
-              <div className="text-3xl font-extrabold text-orange-400">{m.metric}</div>
-              <div className="mt-1 text-xs font-bold text-blue-100">{m.label}</div>
+            <div key={m.title} className="rounded-2xl border border-white/10 bg-[#0a1933]/80 p-5 text-center space-y-1.5">
+              <div className="text-sm font-extrabold text-orange-300">{m.title}</div>
+              <p className="text-xs leading-relaxed text-blue-100/85">{m.sub}</p>
             </div>
           ))}
         </div>
       </section>
 
-      {/* 7. CUSTOMER REVIEWS */}
+      {/* 7. CUSTOMER REVIEWS (Real DB Reviews Only) */}
       <section className="space-y-4">
         <div>
-          <h2 className="text-2xl font-extrabold text-white">Verified Customer Reviews</h2>
-          <p className="text-xs text-blue-200/80">What Indian households say about their BuyMeCart orders</p>
+          <h2 className="text-2xl font-extrabold text-white">Customer Reviews</h2>
+          <p className="text-xs text-blue-200/80">Real feedback submitted by BuyMeCart shoppers</p>
         </div>
-        <div className="grid gap-4 md:grid-cols-3">
-          {[
-            { name: "Rohan Mehta · Gorakhpur", item: "Kaju Katli Royale", text: "Freshly packed, delivered the very next day in Gorakhpur, and tasted like it came straight from the halwai counter." },
-            { name: "Priya Nair · Lucknow", item: "Punjabi Mango Achar", text: "Authentic cold-pressed mustard oil flavor and zero leakage in transit. Ordered 3 jars for family." },
-            { name: "Ankit Verma · Mumbai", item: "Festive Celebration Hamper", text: "Used the custom gift note option for our office team — packaging looked premium right out of the box." },
-          ].map((r) => (
-            <div key={r.name} className="rounded-2xl border border-white/15 bg-[#0f2347]/80 p-5 space-y-2">
-              <div className="flex items-center gap-1 text-orange-400">
-                {[1, 2, 3, 4, 5].map((s) => (
-                  <Star key={s} className="h-3.5 w-3.5 fill-orange-400" />
-                ))}
+        {realReviews.length === 0 ? (
+          <div className="rounded-2xl border border-white/15 bg-[#0f2347]/80 p-6 text-center text-xs text-blue-100/85">
+            Be the first to review! Open any product card above to share your honest feedback.
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-3">
+            {realReviews.slice(0, 3).map((r) => (
+              <div key={r.id} className="rounded-2xl border border-white/15 bg-[#0f2347]/80 p-5 space-y-2">
+                <div className="flex items-center gap-1 text-orange-400">
+                  {Array.from({ length: r.rating }).map((_, s) => (
+                    <Star key={s} className="h-3.5 w-3.5 fill-orange-400" />
+                  ))}
+                </div>
+                <p className="text-xs leading-relaxed text-blue-100/90">&ldquo;{r.comment}&rdquo;</p>
+                <div className="pt-1 text-xs font-bold text-white">{r.user_name}</div>
+                <div className="text-[11px] font-semibold text-emerald-400">
+                  {r.verified_purchase ? "Verified Purchase · " : ""}
+                  {r.product_name}
+                </div>
               </div>
-              <p className="text-xs leading-relaxed text-blue-100/90">&ldquo;{r.text}&rdquo;</p>
-              <div className="pt-1 text-xs font-bold text-white">{r.name}</div>
-              <div className="text-[11px] font-semibold text-emerald-400">Verified Purchase · {r.item}</div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* 8. BRAND STORY */}
@@ -607,7 +619,7 @@ function StorefrontContent() {
           <h2 className="text-2xl font-extrabold text-white sm:text-3xl">Why We Started BuyMeCart</h2>
           <p className="text-sm leading-relaxed text-blue-100/90 sm:text-base">
             Buying authentic sweets, homemade pickles and meaningful gifts shouldn&apos;t be difficult.
-            BuyMeCart brings trusted products from verified makers into one curated store — with honest pricing, strict hygiene checks, and gift-ready delivery across India.
+            BuyMeCart brings trusted products from local makers in Gorakhpur &amp; Lucknow into one curated store — with honest pricing, hygiene checks, and 1-day delivery.
           </p>
         </div>
       </section>

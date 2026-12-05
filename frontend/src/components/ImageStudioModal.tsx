@@ -219,7 +219,10 @@ export default function ImageStudioModal({ file, onCancel, onConfirm }: ImageStu
         <div className="flex items-center justify-between border-b border-white/15 pb-3">
           <div className="flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-orange-400" />
-            <h3 className="text-base font-extrabold">Image Studio — Adjust &amp; Background Cutout</h3>
+            <div>
+              <h3 className="text-base font-extrabold">Image Studio — Adjust &amp; Background Cutout</h3>
+              <p className="text-[11px] text-amber-200">Use your own photo or a licensed image — avoid watermarked photos.</p>
+            </div>
           </div>
           <button onClick={onCancel} className="rounded-xl bg-white/10 p-1.5 text-slate-200 hover:bg-white/20">
             <X className="h-4 w-4" />

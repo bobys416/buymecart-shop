@@ -9,6 +9,9 @@ export interface Env {
   MICROSOFT_CLIENT_ID?: string;
   RESEND_API_KEY?: string;
   FAST2SMS_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  ANTHROPIC_API_KEY?: string;
 }
 
 type DbUser = {
@@ -146,8 +149,12 @@ async function deliverOtp(
           html: `<div style="font-family:sans-serif;padding:16px"><h2>BuyMeCart Security OTP</h2><p>Hi ${opts.name || "Customer"},</p><p>Your 6-digit OTP for <strong>${opts.purpose}</strong> is:</p><div style="font-size:28px;font-weight:800;letter-spacing:4px;color:#ea580c;margin:12px 0">${opts.code}</div><p>This OTP is valid for <strong>3 minutes</strong>. Do not share it with anyone.</p></div>`,
         }),
       });
-      if (r.ok) email_sent = true;
-      else errors.push(`Email API (${r.status})`);
+      const rData = (await r.json().catch(() => null)) as { message?: string; name?: string } | null;
+      if (r.ok) {
+        email_sent = true;
+      } else {
+        errors.push(`Email API (${r.status}${rData?.message ? `: ${rData.message}` : ""})`);
+      }
     } catch {
       errors.push("Email network error");
     }
@@ -169,8 +176,13 @@ async function deliverOtp(
           numbers: cleanPhone,
         }),
       });
-      if (s.ok) sms_sent = true;
-      else errors.push(`SMS API (${s.status})`);
+      const sData = (await s.json().catch(() => null)) as { return?: boolean; message?: string | string[] } | null;
+      if (s.ok && sData?.return !== false) {
+        sms_sent = true;
+      } else {
+        const msg = Array.isArray(sData?.message) ? sData?.message.join(", ") : sData?.message;
+        errors.push(`SMS API (${s.status}${msg ? `: ${msg}` : ""})`);
+      }
     } catch {
       errors.push("SMS network error");
     }
@@ -191,6 +203,224 @@ async function deliverOtp(
     email_sent,
     sms_sent,
     detail: `6-digit OTP sent via ${channels}. Valid for 3 minutes.`,
+  };
+}
+
+async function runSupportAi(
+  env: Env,
+  opts: {
+    sessionId: string;
+    userMessage: string;
+    user: DbUser | null;
+  }
+): Promise<{ id: number; reply: string; model_used: string; learned: string | null }> {
+  const [settingsRes, kbRes, prodRes, histRes] = await Promise.all([
+    env.DB.prepare(
+      "SELECT key, value FROM app_settings WHERE key IN ('pg_ai_provider', 'pg_ai_model', 'pg_ai_api_key', 'pg_ai_persona')"
+    ).all<{ key: string; value: string }>(),
+    env.DB.prepare(
+      "SELECT id, topic, content, confidence FROM support_knowledge WHERE confidence > 0.2 ORDER BY confidence DESC, uses DESC LIMIT 20"
+    ).all<{ id: number; topic: string; content: string; confidence: number }>(),
+    env.DB.prepare(
+      "SELECT name, category_slug, selling_price, unit_label, stock_qty FROM products WHERE is_active = 1 AND is_approved = 1 ORDER BY id DESC LIMIT 25"
+    ).all<{ name: string; category_slug: string; selling_price: number; unit_label: string; stock_qty: number }>(),
+    env.DB.prepare(
+      "SELECT user_message, bot_reply FROM support_conversations WHERE session_id = ? ORDER BY id DESC LIMIT 6"
+    )
+      .bind(opts.sessionId)
+      .all<{ user_message: string; bot_reply: string }>(),
+  ]);
+
+  const cfg = Object.fromEntries(settingsRes.results.map((r) => [r.key, r.value]));
+  const provider = (cfg.pg_ai_provider || (env.GEMINI_API_KEY ? "gemini" : env.OPENAI_API_KEY ? "openai" : env.ANTHROPIC_API_KEY ? "anthropic" : "gemini")).trim().toLowerCase();
+  const apiKey = (
+    cfg.pg_ai_api_key ||
+    (provider === "openai" ? env.OPENAI_API_KEY : provider === "anthropic" ? env.ANTHROPIC_API_KEY : env.GEMINI_API_KEY) ||
+    ""
+  ).trim();
+  const defaultModel =
+    provider === "openai" ? "gpt-4.1" : provider === "anthropic" ? "claude-sonnet-4-20250514" : "gemini-2.5-flash";
+  const model = (cfg.pg_ai_model || defaultModel).trim();
+  const persona = (
+    cfg.pg_ai_persona ||
+    "You are BuyMeCart AI Mind, an autonomous, warm, and decisive customer support & shopping assistant acting on BuyMeCart's behalf."
+  ).trim();
+
+  let orderContext = "Customer is not signed in.";
+  if (opts.user) {
+    const { results: userOrders } = await env.DB.prepare(
+      "SELECT id, order_status, payment_status, total_amount, created_at FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 3"
+    )
+      .bind(opts.user.id)
+      .all<{ id: number; order_status: string; payment_status: string; total_amount: number; created_at: string }>();
+    orderContext = userOrders.length
+      ? `Signed-in customer: ${opts.user.name}. Recent orders: ${userOrders
+          .map((o) => `#${o.id} (${o.order_status}, ${o.payment_status}, ₹${o.total_amount})`)
+          .join("; ")}`
+      : `Signed-in customer: ${opts.user.name}. No orders placed yet.`;
+  }
+
+  const catalogSummary = prodRes.results
+    .map((p) => `${p.name} [${p.category_slug}] ₹${p.selling_price}/${p.unit_label} (stock: ${p.stock_qty})`)
+    .join(" | ");
+  const kbSummary = kbRes.results.map((k) => `- ${k.topic}: ${k.content}`).join("\n");
+
+  const systemPrompt = `${persona}
+Storefront facts & learned memory:
+${kbSummary}
+
+Live catalog:
+${catalogSummary}
+
+Customer context:
+${orderContext}
+
+Instructions:
+- Answer concisely, helpfully, and accurately on BuyMeCart's behalf.
+- Never invent order IDs, prices, or policies not grounded in the context above.
+- If the user states a clear new store preference, FAQ insight, or product request worth remembering, append ONE line at the very end: [LEARN: short topic | concise fact]`;
+
+  const historyTurns = [...histRes.results].reverse();
+  let reply = "";
+  let modelUsed = "BuyMeCart Local Mind";
+
+  if (apiKey) {
+    try {
+      if (provider === "openai") {
+        const res = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            temperature: 0.4,
+            max_tokens: 450,
+            messages: [
+              { role: "system", content: systemPrompt },
+              ...historyTurns.flatMap((h) => [
+                { role: "user", content: h.user_message },
+                { role: "assistant", content: h.bot_reply },
+              ]),
+              { role: "user", content: opts.userMessage },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          reply = data.choices?.[0]?.message?.content?.trim() || "";
+          if (reply) modelUsed = model;
+        }
+      } else if (provider === "anthropic") {
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 450,
+            system: systemPrompt,
+            messages: [
+              ...historyTurns.flatMap((h) => [
+                { role: "user", content: h.user_message },
+                { role: "assistant", content: h.bot_reply },
+              ]),
+              { role: "user", content: opts.userMessage },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { content?: Array<{ text?: string }> };
+          reply = data.content?.[0]?.text?.trim() || "";
+          if (reply) modelUsed = model;
+        }
+      } else {
+        const contents = [
+          ...historyTurns.flatMap((h) => [
+            { role: "user", parts: [{ text: h.user_message }] },
+            { role: "model", parts: [{ text: h.bot_reply }] },
+          ]),
+          { role: "user", parts: [{ text: opts.userMessage }] },
+        ];
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents,
+              generationConfig: { temperature: 0.4, maxOutputTokens: 450 },
+            }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+          reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+          if (reply) modelUsed = model;
+        }
+      }
+    } catch {
+      // Fall through to autonomous local survival mode
+    }
+  }
+
+  let learned: string | null = null;
+  if (reply) {
+    const learnMatch = reply.match(/\[LEARN:\s*([^|\]]+)\|\s*([^\]]+)\]/i);
+    if (learnMatch) {
+      const topic = learnMatch[1].trim().slice(0, 80);
+      const fact = learnMatch[2].trim().slice(0, 320);
+      reply = reply.replace(learnMatch[0], "").trim();
+      if (topic && fact) {
+        await env.DB.prepare("INSERT INTO support_knowledge (topic, content, source, confidence) VALUES (?, ?, 'ai-learned', 0.85)")
+          .bind(topic, fact)
+          .run();
+        learned = `${topic}: ${fact}`;
+      }
+    }
+  } else {
+    // Autonomous local survival fallback grounded in D1
+    const q = opts.userMessage.toLowerCase();
+    const matchedProds = prodRes.results.filter(
+      (p) => q.includes(p.name.toLowerCase()) || p.name.toLowerCase().split(" ").some((w) => w.length > 3 && q.includes(w))
+    );
+    const matchedKb = kbRes.results.filter(
+      (k) => k.topic.toLowerCase().split(" ").some((w) => w.length > 3 && q.includes(w)) || k.content.toLowerCase().split(" ").some((w) => w.length > 4 && q.includes(w))
+    );
+
+    if (q.includes("order") || q.includes("track") || q.includes("cancel")) {
+      reply = opts.user
+        ? `${orderContext} Note: Orders in PLACED or PACKED status can be cancelled within 15 minutes from My Orders.`
+        : "Please sign in first so I can check your live order status. Once signed in, you can also cancel PLACED/PACKED orders within 15 minutes from My Orders.";
+    } else if (matchedProds.length > 0) {
+      reply = `Here is what we have in stock: ${matchedProds
+        .slice(0, 4)
+        .map((p) => `${p.name} (₹${p.selling_price} / ${p.unit_label})`)
+        .join(", ")}. Delivery is 1-day across Gorakhpur & Lucknow.`;
+    } else if (matchedKb.length > 0) {
+      reply = matchedKb
+        .slice(0, 2)
+        .map((k) => `${k.topic}: ${k.content}`)
+        .join(" ");
+    } else {
+      reply =
+        "I'm BuyMeCart AI Mind! I can help with Sweets & Snacks, Homemade Pickles, Gifts, Toys, 1-day Gorakhpur & Lucknow delivery, OTP/login help, and order tracking. What are you looking for today?";
+    }
+  }
+
+  const ins = await env.DB.prepare(
+    "INSERT INTO support_conversations (session_id, user_id, user_message, bot_reply, model_used) VALUES (?, ?, ?, ?, ?)"
+  )
+    .bind(opts.sessionId, opts.user?.id || null, opts.userMessage, reply, modelUsed)
+    .run();
+
+  return {
+    id: Number(ins.meta.last_row_id),
+    reply,
+    model_used: modelUsed,
+    learned,
   };
 }
 
@@ -273,28 +503,49 @@ export default {
           return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
         }
         const email = body.email.trim().toLowerCase();
-        const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
-        if (existing) return err("Email already registered. Please login.", 400);
+        const existing = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
+        if (existing && existing.is_verified) {
+          return err("Email already registered. Please login.", 400);
+        }
 
         const role = body.role === "distributor" ? "distributor" : "customer";
         const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
         const expiresAt = Math.floor(Date.now() / 1000) + 180; // 3-minute OTP window
         const pwdHash = await hashPassword(body.password);
-        const res = await env.DB.prepare(
-          `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active, verification_code, internal_partner_name)
-           VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)`
-        )
-          .bind(
-            body.name.trim(),
-            email,
-            body.phone || null,
-            pwdHash,
-            role,
-            `${code}:${expiresAt}`,
-            role === "distributor" ? body.internal_partner_name || null : null
+        let user: DbUser | null = null;
+        if (existing && !existing.is_verified) {
+          await env.DB.prepare(
+            `UPDATE users SET name = ?, phone = ?, password_hash = ?, role = ?, verification_code = ?, internal_partner_name = ?
+             WHERE id = ?`
           )
-          .run();
-        const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+            .bind(
+              body.name.trim(),
+              body.phone || null,
+              pwdHash,
+              role,
+              `${code}:${expiresAt}`,
+              role === "distributor" ? body.internal_partner_name || null : null,
+              existing.id
+            )
+            .run();
+          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(existing.id).first<DbUser>();
+        } else {
+          const res = await env.DB.prepare(
+            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active, verification_code, internal_partner_name)
+             VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)`
+          )
+            .bind(
+              body.name.trim(),
+              email,
+              body.phone || null,
+              pwdHash,
+              role,
+              `${code}:${expiresAt}`,
+              role === "distributor" ? body.internal_partner_name || null : null
+            )
+            .run();
+          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
+        }
         const delivery = await deliverOtp(env, {
           email,
           phone: body.phone || null,
@@ -312,7 +563,8 @@ export default {
 
       if (path === "/api/auth/verify" && method === "POST") {
         const body = await parseJson<{ email: string; code: string }>(request);
-        const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<DbUser>();
+        const ident = (body.email || "").trim().toLowerCase();
+        const user = await env.DB.prepare("SELECT * FROM users WHERE email = ? OR phone = ?").bind(ident, ident).first<DbUser>();
         if (!user) return err("Account not found", 404);
         if (!user.is_verified) {
           const raw = user.verification_code || "";
@@ -321,7 +573,7 @@ export default {
           if (expTs > 0 && Math.floor(Date.now() / 1000) > expTs) {
             return err("OTP expired (3-minute window). Please click Resend OTP.", 400);
           }
-          if (!expectedCode || expectedCode !== body.code.trim()) {
+          if (!expectedCode || expectedCode !== (body.code || "").trim()) {
             return err("Invalid verification code", 400);
           }
           await env.DB.prepare("UPDATE users SET is_verified = 1, verification_code = NULL WHERE id = ?").bind(user.id).run();
@@ -331,82 +583,9 @@ export default {
         return json({ access_token: token, user: userDto(user) });
       }
 
-      if (path === "/api/auth/google/config" && method === "GET") {
-        const { results } = await env.DB.prepare(
-          "SELECT key, value FROM app_settings WHERE key IN ('pg_google_client_id', 'pg_microsoft_client_id')"
-        ).all<{ key: string; value: string }>();
-        const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
-        const googleId = (cfg.pg_google_client_id || env.GOOGLE_CLIENT_ID || "").trim();
-        const msId = (cfg.pg_microsoft_client_id || env.MICROSOFT_CLIENT_ID || "").trim();
-        return json({
-          enabled: Boolean(googleId),
-          client_id: googleId || null,
-          microsoft_enabled: Boolean(msId),
-          microsoft_client_id: msId || null,
-        });
-      }
-
-      if (path === "/api/auth/microsoft" && method === "POST") {
-        const body = await parseJson<{ access_token?: string }>(request);
-        if (!body.access_token) return err("Missing Microsoft access token", 400);
-        const msRes = await fetch("https://graph.microsoft.com/v1.0/me", {
-          headers: { Authorization: `Bearer ${body.access_token}` },
-        });
-        if (!msRes.ok) return err("Invalid Microsoft token", 401);
-        const info = (await msRes.json()) as { mail?: string; userPrincipalName?: string; displayName?: string };
-        const email = (info.mail || info.userPrincipalName || "").toLowerCase();
-        if (!email) return err("Microsoft account email unavailable", 401);
-
-        let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
-        if (!user) {
-          const randPwd = await hashPassword(crypto.randomUUID());
-          const res = await env.DB.prepare(
-            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active)
-             VALUES (?, ?, NULL, ?, 'customer', 1, 1)`
-          )
-            .bind(info.displayName || email.split("@")[0], email, randPwd)
-            .run();
-          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
-        }
-        if (!user || !user.is_active) return err("Account is disabled", 403);
-        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
-        return json({ access_token: token, user: userDto(user) });
-      }
-
-      if (path === "/api/auth/google" && method === "POST") {
-        const body = await parseJson<{ id_token?: string }>(request);
-        if (!body.id_token) return err("Missing Google ID token", 400);
-        const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_google_client_id'").first<{ value: string }>();
-        const clientId = (row?.value || env.GOOGLE_CLIENT_ID || "").trim();
-        if (!clientId) return err("Google Sign-In is not configured yet (set Google Client ID in Admin Settings).", 400);
-
-        const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`);
-        if (!verifyRes.ok) return err("Invalid Google token", 401);
-        const info = (await verifyRes.json()) as { aud?: string; email?: string; email_verified?: string; name?: string };
-        if (info.aud !== clientId || info.email_verified !== "true" || !info.email) {
-          return err("Google token verification failed", 401);
-        }
-
-        const email = info.email.toLowerCase();
-        let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
-        if (!user) {
-          const randPwd = await hashPassword(crypto.randomUUID());
-          const res = await env.DB.prepare(
-            `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active)
-             VALUES (?, ?, NULL, ?, 'customer', 1, 1)`
-          )
-            .bind(info.name || email.split("@")[0], email, randPwd)
-            .run();
-          user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
-        }
-        if (!user || !user.is_active) return err("Account is disabled", 403);
-        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
-        return json({ access_token: token, user: userDto(user) });
-      }
-
       if (path === "/api/auth/resend-otp" && method === "POST") {
-        const body = await parseJson<{ email: string }>(request);
-        const ident = body.email.trim().toLowerCase();
+        const body = await parseJson<{ email: string; purpose?: "registration" | "password reset" }>(request);
+        const ident = (body.email || "").trim().toLowerCase();
         const user = await env.DB.prepare("SELECT id, email, phone, name FROM users WHERE email = ? OR phone = ?")
           .bind(ident, ident)
           .first<{ id: number; email: string; phone: string | null; name: string }>();
@@ -419,7 +598,7 @@ export default {
           phone: user.phone,
           name: user.name,
           code,
-          purpose: "registration",
+          purpose: body.purpose === "password reset" ? "password reset" : "registration",
         });
         return json({ message: delivery.detail, otp_sent: delivery.email_sent || delivery.sms_sent, expires_in: 180 });
       }
@@ -520,14 +699,80 @@ export default {
       }
 
       if (path === "/api/auth/microsoft" && method === "POST") {
-        const body = await parseJson<{ access_token?: string }>(request);
-        if (!body.access_token) return err("Missing Microsoft access token", 400);
-        const msRes = await fetch("https://graph.microsoft.com/v1.0/me", {
-          headers: { Authorization: `Bearer ${body.access_token}` },
-        });
-        if (!msRes.ok) return err("Invalid Microsoft token", 401);
-        const info = (await msRes.json()) as { mail?: string; userPrincipalName?: string; displayName?: string };
-        const email = (info.mail || info.userPrincipalName || "").toLowerCase();
+        const body = await parseJson<{
+          access_token?: string;
+          code?: string;
+          code_verifier?: string;
+          redirect_uri?: string;
+        }>(request);
+
+        let accessToken = body.access_token || "";
+        let idTokenEmail = "";
+        let idTokenName = "";
+
+        if (!accessToken && body.code) {
+          const msRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_microsoft_client_id'").first<{
+            value: string;
+          }>();
+          const msClientId = (msRow?.value || env.MICROSOFT_CLIENT_ID || "").trim();
+          if (!msClientId) return err("Microsoft Sign-In is not configured yet (set Microsoft Client ID in Admin Settings).", 400);
+
+          const form = new URLSearchParams({
+            client_id: msClientId,
+            grant_type: "authorization_code",
+            code: body.code,
+            redirect_uri: body.redirect_uri || `${url.origin}/auth`,
+            scope: "openid profile email User.Read",
+          });
+          if (body.code_verifier) form.set("code_verifier", body.code_verifier);
+
+          const tokenRes = await fetch("https://login.microsoftonline.com/common/oauth2/v2.0/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: form.toString(),
+          });
+          const tokenData = (await tokenRes.json().catch(() => null)) as {
+            access_token?: string;
+            id_token?: string;
+            error_description?: string;
+            error?: string;
+          } | null;
+          if (!tokenRes.ok || (!tokenData?.access_token && !tokenData?.id_token)) {
+            return err(tokenData?.error_description || tokenData?.error || "Microsoft token exchange failed", 401);
+          }
+          accessToken = tokenData.access_token || "";
+          if (tokenData.id_token) {
+            try {
+              const parts = tokenData.id_token.split(".");
+              const claims = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"))) as {
+                email?: string;
+                preferred_username?: string;
+                name?: string;
+              };
+              idTokenEmail = (claims.email || claims.preferred_username || "").toLowerCase();
+              idTokenName = claims.name || "";
+            } catch {
+              // ignore malformed id_token
+            }
+          }
+        }
+
+        if (!accessToken && !idTokenEmail) return err("Missing Microsoft access token or authorization code", 400);
+
+        let email = idTokenEmail;
+        let displayName = idTokenName;
+        if (accessToken) {
+          const msRes = await fetch("https://graph.microsoft.com/v1.0/me", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (msRes.ok) {
+            const info = (await msRes.json()) as { mail?: string; userPrincipalName?: string; displayName?: string };
+            email = (info.mail || info.userPrincipalName || email).toLowerCase();
+            displayName = info.displayName || displayName;
+          } else if (!email) {
+            return err("Invalid Microsoft token", 401);
+          }
+        }
         if (!email) return err("Microsoft account email unavailable", 401);
 
         let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
@@ -537,7 +782,7 @@ export default {
             `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active)
              VALUES (?, ?, NULL, ?, 'customer', 1, 1)`
           )
-            .bind(info.displayName || email.split("@")[0], email, randPwd)
+            .bind(displayName || email.split("@")[0], email, randPwd)
             .run();
           user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
         }
@@ -555,8 +800,8 @@ export default {
 
         const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`);
         if (!verifyRes.ok) return err("Invalid Google token", 401);
-        const info = (await verifyRes.json()) as { aud?: string; email?: string; email_verified?: string; name?: string };
-        if (info.aud !== clientId || info.email_verified !== "true" || !info.email) {
+        const info = (await verifyRes.json()) as { aud?: string; email?: string; email_verified?: string | boolean; name?: string };
+        if (info.aud !== clientId || String(info.email_verified) !== "true" || !info.email) {
           return err("Google token verification failed", 401);
         }
 
@@ -664,6 +909,25 @@ export default {
       if (path === "/api/storefront/offers" && method === "GET") {
         const { results } = await env.DB.prepare(
           "SELECT id, title, subtitle, badge_text, discount_percent, category_slug FROM offers WHERE is_active = 1 ORDER BY id DESC LIMIT 6"
+        ).all();
+        return json(results);
+      }
+
+      if (path === "/api/storefront/reviews" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          `SELECT r.id, r.user_name, r.rating, r.comment, r.created_at,
+                  p.name AS product_name,
+                  CASE WHEN EXISTS (
+                    SELECT 1 FROM orders o
+                    JOIN order_items oi ON oi.order_id = o.id
+                    WHERE o.customer_id = r.user_id
+                      AND oi.product_id = r.product_id
+                      AND o.order_status = 'DELIVERED'
+                  ) THEN 1 ELSE 0 END AS verified_purchase
+           FROM reviews r
+           JOIN products p ON p.id = r.product_id
+           ORDER BY r.id DESC
+           LIMIT 6`
         ).all();
         return json(results);
       }
@@ -1498,6 +1762,66 @@ export default {
             },
           });
         }
+      }
+
+      if (path === "/api/support/chat" && method === "POST") {
+        const body = await parseJson<{ session_id?: string; message?: string }>(request);
+        const msg = (body.message || "").trim();
+        if (!msg) return err("Message is required", 400);
+        const sessionId = (body.session_id || crypto.randomUUID()).slice(0, 64);
+        const user = await getAuthUser(request, env);
+        const result = await runSupportAi(env, { sessionId, userMessage: msg, user });
+        return json({ ...result, session_id: sessionId });
+      }
+
+      if (path === "/api/support/feedback" && method === "POST") {
+        const body = await parseJson<{ id: number; helpful: number }>(request);
+        const helpful = body.helpful > 0 ? 1 : -1;
+        await env.DB.prepare("UPDATE support_conversations SET helpful = ? WHERE id = ?").bind(helpful, body.id).run();
+        if (helpful < 0) {
+          const conv = await env.DB.prepare("SELECT user_message, bot_reply FROM support_conversations WHERE id = ?")
+            .bind(body.id)
+            .first<{ user_message: string; bot_reply: string }>();
+          if (conv) {
+            await env.DB.prepare(
+              "INSERT INTO support_knowledge (topic, content, source, confidence) VALUES (?, ?, 'feedback-review', 0.5)"
+            )
+              .bind("Needs Better Answer", `User asked: "${conv.user_message.slice(0, 120)}"`)
+              .run();
+          }
+        }
+        return json({ ok: true });
+      }
+
+      if (path === "/api/support/knowledge" && method === "GET") {
+        const admin = await getAuthUser(request, env);
+        if (!admin || admin.role !== "admin") return err("Admin access required", 403);
+        const { results } = await env.DB.prepare(
+          "SELECT * FROM support_knowledge ORDER BY id DESC LIMIT 50"
+        ).all<Record<string, unknown>>();
+        return json({ items: results });
+      }
+
+      if (path === "/api/support/knowledge" && method === "POST") {
+        const admin = await getAuthUser(request, env);
+        if (!admin || admin.role !== "admin") return err("Admin access required", 403);
+        const body = await parseJson<{ topic: string; content: string }>(request);
+        if (!body.topic?.trim() || !body.content?.trim()) return err("Topic and content are required", 400);
+        const res = await env.DB.prepare(
+          "INSERT INTO support_knowledge (topic, content, source, confidence) VALUES (?, ?, 'admin', 1.0)"
+        )
+          .bind(body.topic.trim(), body.content.trim())
+          .run();
+        return json({ id: res.meta.last_row_id, ok: true });
+      }
+
+      if (path.startsWith("/api/support/knowledge/") && method === "DELETE") {
+        const admin = await getAuthUser(request, env);
+        if (!admin || admin.role !== "admin") return err("Admin access required", 403);
+        const id = Number(path.split("/").pop());
+        if (!id) return err("Invalid knowledge ID", 400);
+        await env.DB.prepare("DELETE FROM support_knowledge WHERE id = ?").bind(id).run();
+        return json({ deleted: true });
       }
 
       return err("Not found", 404);

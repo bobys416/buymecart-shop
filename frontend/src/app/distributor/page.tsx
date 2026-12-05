@@ -704,9 +704,14 @@ export default function DistributorPage() {
 
           {tab === "add" && (
             <section className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-6 shadow-xl backdrop-blur-2xl space-y-4">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-5 w-5 text-orange-500" />
-                <h2 className="text-lg font-extrabold text-white">List Item + Upload Photo / Video</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-5 w-5 text-orange-500" />
+                  <h2 className="text-lg font-extrabold text-white">List Item + Upload Photo / Video</h2>
+                </div>
+                <span className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-200">
+                  Use your own photo or a licensed image (no watermarks).
+                </span>
               </div>
               <form onSubmit={handleSubmitProduct} className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-3">
