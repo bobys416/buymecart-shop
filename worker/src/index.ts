@@ -117,6 +117,30 @@ async function verifyCaptcha(token: string | undefined, answer: string | undefin
   return payload.captcha_answer === answer.trim().toUpperCase();
 }
 
+async function sendAccountConfirmationEmail(env: Env, email: string, name: string): Promise<void> {
+  const { results } = await env.DB.prepare(
+    "SELECT key, value FROM app_settings WHERE key IN ('pg_resend_api_key', 'pg_from_email', 'smtp_pass', 'smtp_user')"
+  ).all<{ key: string; value: string }>();
+  const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
+  const resendKey = (cfg.pg_resend_api_key || env.RESEND_API_KEY || (cfg.smtp_pass?.startsWith("re_") ? cfg.smtp_pass : "") || "").trim();
+  const fromEmail = (cfg.pg_from_email || cfg.smtp_user || "BuyMeCart <onboarding@resend.dev>").trim();
+  if (!resendKey || !email) return;
+  try {
+    await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [email],
+        subject: "Welcome to BuyMeCart — Your Account is Confirmed!",
+        html: `<div style="font-family:sans-serif;padding:16px"><h2>Account Confirmed!</h2><p>Hi ${name || "Customer"},</p><p>Your BuyMeCart account is now verified and active. Enjoy 1-day delivery on fresh sweets, homemade pickles &amp; curated gifts in Gorakhpur &amp; Lucknow.</p></div>`,
+      }),
+    });
+  } catch {
+    // non-blocking
+  }
+}
+
 async function deliverOtp(
   env: Env,
   opts: { email?: string | null; phone?: string | null; name?: string | null; code: string; purpose: "registration" | "password reset" }
@@ -578,6 +602,7 @@ export default {
           }
           await env.DB.prepare("UPDATE users SET is_verified = 1, verification_code = NULL WHERE id = ?").bind(user.id).run();
           user.is_verified = 1;
+          await sendAccountConfirmationEmail(env, user.email, user.name);
         }
         const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
         return json({ access_token: token, user: userDto(user) });
