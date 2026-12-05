@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /distributor
+Sitemap: https://buymecart-shop.bobys416.workers.dev/sitemap.xml
