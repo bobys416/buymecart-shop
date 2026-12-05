@@ -1048,6 +1048,7 @@ export default {
           account_no: cfg.pg_account_no || "",
           ifsc: cfg.pg_ifsc || "",
           gateway_url: cfg.pg_gateway_url || "",
+          key_id: cfg.pg_key_id || "",
         });
       }
 
