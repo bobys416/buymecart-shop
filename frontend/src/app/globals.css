@@ -1,15 +1,80 @@
 @import "tailwindcss";
 
 :root {
-  --foreground: #f8fafc;
+  /* Brand */
+  --brand-primary: #E8590C;
+  --brand-primary-hover: #C94A07;
+  --brand-secondary: #7A1F2B;
+  --brand-accent: #F5B301;
+
+  /* Surfaces (Light "Festive Cream" Default) */
+  --bg: #FFF8EE;
+  --surface: #FFFFFF;
+  --surface-alt: #FDEFD8;
+  --border: #EBD9BD;
+
+  /* Text */
+  --text: #2B1B12;
+  --text-muted: #6B5646;
+
+  /* Status */
+  --success: #1B7F3B;
+  --warning: #B7791F;
+  --danger: #C0392B;
+  --info: #1D5FA8;
+
+  /* Shape & Elevation */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+  --shadow-sm: 0 1px 3px rgba(43, 27, 18, 0.08);
+  --shadow-md: 0 6px 18px rgba(43, 27, 18, 0.10);
+}
+
+[data-theme="dark"] {
+  --bg: #1E1411;
+  --surface: #2A1C17;
+  --surface-alt: #34231D;
+  --border: #4A342B;
+  --text: #FFF3E2;
+  --text-muted: #D6BFA9;
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+html {
+  font-size: 16px;
 }
 
 body {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body), "Noto Sans", system-ui, -apple-system, sans-serif;
+  line-height: 1.5;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-heading), var(--font-body), system-ui, sans-serif;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 input,
 select,
 textarea {
-  color: #0f172a;
+  color: #2B1B12;
 }

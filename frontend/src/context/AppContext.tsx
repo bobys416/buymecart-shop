@@ -53,6 +53,10 @@ interface AppContextType {
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   cartPulse: boolean;
+  theme: "light" | "dark";
+  toggleTheme: () => void;
+  toastMsg: string | null;
+  showToast: (msg: string) => void;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -66,6 +70,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [wishlist, setWishlist] = useState<number[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [cartPulse, setCartPulse] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const savedTheme = localStorage.getItem("bmc_theme") as "light" | "dark" | null;
+    const preferred = savedTheme || "light";
+    setTheme(preferred);
+    document.documentElement.setAttribute("data-theme", preferred);
+  }, []);
+
+  const toggleTheme = () => {
+    setTheme((prev) => {
+      const next = prev === "light" ? "dark" : "light";
+      localStorage.setItem("bmc_theme", next);
+      document.documentElement.setAttribute("data-theme", next);
+      return next;
+    });
+  };
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 3000);
+  };
 
   useEffect(() => {
     const savedToken = localStorage.getItem("bmc_token");
@@ -129,6 +156,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addToCart = (product: StorefrontProduct) => {
     setCartPulse(true);
     setTimeout(() => setCartPulse(false), 450);
+    showToast(`Added "${product.name}" to cart ✓`);
     setCart((prev) => {
       const existing = prev.find((i) => i.product.id === product.id);
       if (existing) {
@@ -174,6 +202,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         searchQuery,
         setSearchQuery,
         cartPulse,
+        theme,
+        toggleTheme,
+        toastMsg,
+        showToast,
       }}
     >
       {children}
