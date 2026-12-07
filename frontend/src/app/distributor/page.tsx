@@ -25,9 +25,9 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
-import { useApp } from "@/context/AppContext";
+import { UserProfile, useApp } from "@/context/AppContext";
 import ImageStudioModal from "@/components/ImageStudioModal";
-import { CaptchaBox } from "@/components/CaptchaBox";
+import { TwoFactorChallenge, TwoFactorPrompt } from "@/components/TwoFactorPrompt";
 
 interface AlertItem {
   id: number;
@@ -66,8 +66,15 @@ interface DistOrderItem {
   product_name: string;
   unit_label: string;
   quantity: number;
+  unit_price: number;
+  earning: number;
   base_cost: number;
   fulfillment_status: string;
+  porter_booking_reference?: string | null;
+  porter_quoted_fare?: number | null;
+  porter_actual_fare?: number | null;
+  porter_cost_verified?: boolean;
+  delivery_proof_url?: string | null;
   customer_name?: string;
   customer_phone?: string | null;
   customer_email?: string;
@@ -81,6 +88,7 @@ interface PayoutSummary {
   total_earned: number;
   total_paid: number;
   pending_balance: number;
+  pending_review?: number;
   history: { id: number; amount: number; status: string; reference_note: string; created_at: string }[];
 }
 
@@ -106,10 +114,10 @@ export default function DistributorPage() {
   const [pPartner, setPPartner] = useState("");
   const [pPass, setPPass] = useState("");
   const [pErr, setPErr] = useState<string | null>(null);
+  const [pInfo, setPInfo] = useState<string | null>(null);
   const [pBusy, setPBusy] = useState(false);
-  const [pCapToken, setPCapToken] = useState("");
-  const [pCapAnswer, setPCapAnswer] = useState("");
-  const [pCapRefresh, setPCapRefresh] = useState(0);
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState<TwoFactorChallenge | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
 
   // Listing form + automated media state
   const [name, setName] = useState("");
@@ -275,9 +283,32 @@ export default function DistributorPage() {
     setMsg("Offer banner published to BuyMeCart Storefront!");
   };
 
-  const handleDispatch = async (orderItemId: number) => {
+  const handleDeliveryUpdate = async (order: DistOrderItem) => {
     if (!token) return;
-    await apiFetch(`/api/distributor/orders/${orderItemId}/dispatch`, { method: "PATCH" }, token);
+    const nextByStatus: Record<string, string> = {
+      PENDING: "PROCESSING",
+      PROCESSING: "READY_FOR_PICKUP",
+      READY_FOR_PICKUP: "OUT_FOR_DELIVERY",
+      OUT_FOR_DELIVERY: "DELIVERED",
+    };
+    const fulfillment_status = nextByStatus[order.fulfillment_status];
+    if (!fulfillment_status) return;
+    const body: Record<string, unknown> = { fulfillment_status };
+    if (fulfillment_status === "READY_FOR_PICKUP") {
+      body.porter_booking_reference = window.prompt("Porter booking reference:")?.trim();
+      if (!body.porter_booking_reference) return;
+      const quoted = Number(window.prompt("Porter quoted fare (₹):"));
+      if (!Number.isFinite(quoted) || quoted < 0) return;
+      body.porter_quoted_fare = quoted;
+    }
+    if (fulfillment_status === "DELIVERED") {
+      const actual = Number(window.prompt("Actual Porter fare paid (₹):"));
+      if (!Number.isFinite(actual) || actual < 0) return;
+      body.porter_actual_fare = actual;
+      body.delivery_proof_url = window.prompt("Delivery proof image URL:")?.trim();
+      if (!body.delivery_proof_url) return;
+    }
+    await apiFetch(`/api/distributor/orders/${order.order_item_id}/delivery`, { method: "PATCH", body: JSON.stringify(body) }, token);
     await loadData();
   };
 
@@ -289,18 +320,45 @@ export default function DistributorPage() {
     const handlePartnerAuth = async (e: React.FormEvent) => {
       e.preventDefault();
       setPErr(null);
+      setPInfo(null);
       setPBusy(true);
       try {
         if (authTab === "login") {
-          const res = await apiFetch<{ access_token: string; user: any }>("/api/auth/login", {
+          const res = await apiFetch<{
+            access_token?: string;
+            user?: UserProfile;
+            role?: string;
+            two_factor_setup_required?: boolean;
+            setup_token?: string;
+            secret?: string;
+            otpauth_url?: string;
+            two_factor_required?: boolean;
+            challenge_token?: string;
+          }>("/api/auth/login", {
             method: "POST",
             body: JSON.stringify({
               email: pEmail,
               password: pPass,
-              captcha_token: pCapToken,
-              captcha_answer: pCapAnswer,
             }),
           });
+          if (res.role && res.role !== "distributor" && res.role !== "admin") {
+            setPErr("This portal is for Distributor Partners only.");
+            return;
+          }
+          if (res.two_factor_setup_required && res.setup_token && res.secret) {
+            setTwoFactorChallenge({
+              stage: "setup",
+              token: res.setup_token,
+              secret: res.secret,
+              otpauthUrl: res.otpauth_url,
+            });
+            return;
+          }
+          if (res.two_factor_required && res.challenge_token) {
+            setTwoFactorChallenge({ stage: "verify", token: res.challenge_token });
+            return;
+          }
+          if (!res.access_token || !res.user) throw new Error("Login response was incomplete");
           if (res.user.role !== "distributor" && res.user.role !== "admin") {
             setPErr("This portal is for Distributor Partners only.");
             return;
@@ -315,15 +373,35 @@ export default function DistributorPage() {
               password: pPass,
               role: "distributor",
               internal_partner_name: pPartner || pName,
-              captcha_token: pCapToken,
-              captcha_answer: pCapAnswer,
             }),
           });
-          setPErr("Partner account registered! Please verify OTP on the login page.");
+          setAuthTab("login");
+          setPInfo("Partner account created. Sign in now to set up authenticator verification.");
         }
       } catch (err) {
         setPErr(err instanceof Error ? err.message : "Authentication failed");
-        setPCapRefresh((n) => n + 1);
+      } finally {
+        setPBusy(false);
+      }
+    };
+
+    const submitTwoFactor = async (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      if (!twoFactorChallenge) return;
+      setPErr(null);
+      setPBusy(true);
+      try {
+        const res = await apiFetch<{ access_token: string; user: UserProfile }>(
+          "/api/auth/2fa/verify",
+          { method: "POST", body: JSON.stringify({ code: twoFactorCode }) },
+          twoFactorChallenge.token
+        );
+        if (res.user.role !== "distributor" && res.user.role !== "admin") {
+          throw new Error("This portal is for Distributor Partners only.");
+        }
+        setSession(res.access_token, res.user);
+      } catch (err) {
+        setPErr(err instanceof Error ? err.message : "Two-factor verification failed");
       } finally {
         setPBusy(false);
       }
@@ -337,15 +415,30 @@ export default function DistributorPage() {
             <h1 className="pt-2 text-xl font-extrabold text-white">BuyMeCart Partner Central</h1>
             <p className="text-xs text-blue-200/80">Isolated Supplier Dashboard · Manage items, promo GIFs &amp; payouts</p>
           </div>
-          <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1">
+          {!twoFactorChallenge && <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1">
             <button type="button" onClick={() => setAuthTab("login")} className={`rounded-xl py-2 text-xs font-bold ${authTab === "login" ? "bg-blue-600 text-white shadow" : "text-blue-200"}`}>
               Partner Login
             </button>
             <button type="button" onClick={() => setAuthTab("register")} className={`rounded-xl py-2 text-xs font-bold ${authTab === "register" ? "bg-orange-500 text-white shadow" : "text-blue-200"}`}>
               Register Partner
             </button>
-          </div>
+          </div>}
           {pErr && <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">{pErr}</div>}
+          {pInfo && <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700">{pInfo}</div>}
+          {twoFactorChallenge ? (
+            <TwoFactorPrompt
+              challenge={twoFactorChallenge}
+              code={twoFactorCode}
+              busy={pBusy}
+              onCodeChange={setTwoFactorCode}
+              onSubmit={submitTwoFactor}
+              onCancel={() => {
+                setTwoFactorChallenge(null);
+                setTwoFactorCode("");
+                setPErr(null);
+              }}
+            />
+          ) : (
           <form onSubmit={handlePartnerAuth} className="space-y-3">
             {authTab === "register" && (
               <>
@@ -355,11 +448,11 @@ export default function DistributorPage() {
             )}
             <input type="email" required value={pEmail} onChange={(e) => setPEmail(e.target.value)} placeholder="Partner Email" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none" />
             <input type="password" required minLength={6} value={pPass} onChange={(e) => setPPass(e.target.value)} placeholder="Password" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none" />
-            <CaptchaBox refreshSignal={pCapRefresh} onChange={(t, a) => { setPCapToken(t); setPCapAnswer(a); }} />
             <button type="submit" disabled={pBusy} className="w-full rounded-2xl bg-gradient-to-r from-blue-600 to-blue-700 py-3 text-sm font-extrabold text-white shadow-lg">
               {pBusy ? "Please wait..." : authTab === "login" ? "Login to Partner Central" : "Register & Enter Portal"}
             </button>
           </form>
+          )}
         </div>
       </div>
     );
@@ -877,7 +970,7 @@ export default function DistributorPage() {
                         Order #{o.order_id} · {o.product_name} ({o.unit_label}) × {o.quantity}
                       </div>
                       <div className="text-blue-200">
-                        Your Earning: <strong>₹{o.base_cost * o.quantity}</strong>
+                        Potential payout (85%, after paid delivery): <strong>₹{o.earning}</strong>
                         {o.payment_method ? ` · ${o.payment_method} (${o.payment_status})` : ""}
                       </div>
                       <div className="rounded-xl border border-orange-300/30 bg-[#0d1d3a] px-3 py-2 text-[11px] text-white space-y-0.5">
@@ -902,15 +995,17 @@ export default function DistributorPage() {
                         )}
                       </div>
                     </div>
-                    {o.fulfillment_status === "DISPATCHED" ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1.5 text-[11px] font-bold text-emerald-800">
-                        <PackageCheck className="h-3.5 w-3.5" /> Dispatched
-                      </span>
-                    ) : (
-                      <button onClick={() => handleDispatch(o.order_item_id)} className="rounded-xl bg-orange-500 px-3.5 py-2 text-[11px] font-bold text-white shadow hover:bg-orange-600">
-                        Mark Dispatched
-                      </button>
-                    )}
+                    <div className="space-y-2 text-right">
+                      <div className="text-[11px] font-bold text-blue-100">Delivery: {o.fulfillment_status}</div>
+                      {o.porter_booking_reference && <div className="text-[10px] text-blue-200">Porter ref {o.porter_booking_reference} · quote ₹{o.porter_quoted_fare ?? 0}</div>}
+                      {o.porter_actual_fare !== null && o.porter_actual_fare !== undefined && <div className="text-[10px] text-blue-200">Actual fare ₹{o.porter_actual_fare} · {o.porter_cost_verified ? "Expense verified" : "Awaiting admin expense review"}</div>}
+                      {o.delivery_proof_url && <a href={o.delivery_proof_url} target="_blank" rel="noreferrer" className="block text-[10px] text-orange-300 underline">View delivery proof</a>}
+                      {!["DELIVERED", "DELIVERY_FAILED"].includes(o.fulfillment_status) && o.payment_status === "PAID" && (
+                        <button onClick={() => handleDeliveryUpdate(o)} className="rounded-xl bg-orange-500 px-3.5 py-2 text-[11px] font-bold text-white shadow hover:bg-orange-600">
+                          {o.fulfillment_status === "PENDING" ? "Start processing" : o.fulfillment_status === "PROCESSING" ? "Book Porter / ready" : o.fulfillment_status === "READY_FOR_PICKUP" ? "Out for delivery" : "Mark delivered + proof"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -922,7 +1017,7 @@ export default function DistributorPage() {
               <div className="flex items-center gap-2 text-base font-extrabold text-white">
                 <CheckCircle2 className="h-5 w-5 text-emerald-600" /> Payments &amp; Payout History
               </div>
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-4">
                 <div className="rounded-2xl bg-white p-4 shadow-sm">
                   <div className="text-xs text-blue-200/80">Total Earned</div>
                   <div className="text-xl font-extrabold text-blue-950">₹{payouts?.total_earned ?? 0}</div>
@@ -932,8 +1027,12 @@ export default function DistributorPage() {
                   <div className="text-xl font-extrabold text-emerald-700">₹{payouts?.total_paid ?? 0}</div>
                 </div>
                 <div className="rounded-2xl bg-white p-4 shadow-sm">
-                  <div className="text-xs text-blue-200/80">Pending Balance</div>
+                  <div className="text-xs text-blue-200/80">Approved Due</div>
                   <div className="text-xl font-extrabold text-orange-600">₹{payouts?.pending_balance ?? 0}</div>
+                </div>
+                <div className="rounded-2xl bg-white p-4 shadow-sm">
+                  <div className="text-xs text-blue-200/80">Under Review</div>
+                  <div className="text-xl font-extrabold text-amber-600">₹{payouts?.pending_review ?? 0}</div>
                 </div>
               </div>
               <div className="space-y-2">

@@ -12,12 +12,10 @@ import {
   QrCode,
   ShieldCheck,
   Smartphone,
-  Truck,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import { SavedAddressSelector } from "@/components/SavedAddressSelector";
-import { CaptchaBox } from "@/components/CaptchaBox";
 
 interface GatewayInfo {
   provider: string;
@@ -29,6 +27,17 @@ interface GatewayInfo {
   ifsc?: string;
   gateway_url?: string;
   key_id?: string;
+  razorpay_enabled?: boolean;
+}
+
+interface DeliveryQuote {
+  serviceable: boolean;
+  pincode: string;
+  delivery_fee?: number;
+  tax_rate?: number;
+  delivery_eta?: string;
+  message?: string;
+  quote_source?: string;
 }
 
 declare global {
@@ -78,13 +87,12 @@ export default function PaymentGatewayPage() {
     mode: "LIVE",
     upi_vpa: "buymecart@okicici",
   });
-  const [method, setMethod] = useState<"UPI" | "CARD" | "NETBANKING" | "COD">("UPI");
+  const [method, setMethod] = useState<"UPI" | "CARD" | "NETBANKING">("UPI");
   const [address, setAddress] = useState("Golghar Main Road, Gorakhpur, UP 273001");
+  const [deliveryQuote, setDeliveryQuote] = useState<DeliveryQuote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
   const [contactPhone, setContactPhone] = useState("");
   const [giftNote, setGiftNote] = useState("");
-  const [capToken, setCapToken] = useState("");
-  const [capAnswer, setCapAnswer] = useState("");
-  const [capRefresh, setCapRefresh] = useState(0);
 
   // UPI state
   const [upiId, setUpiId] = useState("");
@@ -114,11 +122,28 @@ export default function PaymentGatewayPage() {
     if (user?.name && !cardHolder) setCardHolder(user.name);
   }, [user, contactPhone, cardHolder]);
 
+  useEffect(() => {
+    const pin = address.match(/\b\d{6}\b/)?.[0];
+    if (!pin) {
+      setDeliveryQuote(null);
+      return;
+    }
+    setQuoteLoading(true);
+    apiFetch<DeliveryQuote>(`/api/delivery/check?pincode=${pin}`)
+      .then(setDeliveryQuote)
+      .catch(() => setDeliveryQuote({ serviceable: false, pincode: pin, message: "Could not get a delivery quote" }))
+      .finally(() => setQuoteLoading(false));
+  }, [address]);
+
+  const deliveryFee = deliveryQuote?.delivery_fee ?? 0;
+  const taxAmount = Math.round(cartTotal * (deliveryQuote?.tax_rate ?? 0)) / 100;
+  const grandTotal = cartTotal + taxAmount + deliveryFee;
+
   const upiUri = useMemo(() => {
     const vpa = (gw.upi_vpa || "buymecart@okicici").trim();
-    const amt = Math.max(1, cartTotal).toFixed(2);
+    const amt = Math.max(1, grandTotal).toFixed(2);
     return `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent("BuyMeCart")}&am=${amt}&cu=INR&tn=${encodeURIComponent("BuyMeCart Order")}`;
-  }, [gw.upi_vpa, cartTotal]);
+  }, [gw.upi_vpa, grandTotal]);
 
   const qrImageUrl = useMemo(
     () => `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upiUri)}`,
@@ -127,7 +152,7 @@ export default function PaymentGatewayPage() {
 
   const cardDigits = cardNum.replace(/\D/g, "");
   const cardNetwork = detectCardNetwork(cardDigits);
-  const hasRazorpay = Boolean(gw.key_id && gw.key_id.trim().length > 0);
+  const hasRazorpay = Boolean(gw.key_id && gw.razorpay_enabled);
 
   const handleCardNumberChange = (val: string) => {
     const digits = val.replace(/\D/g, "").slice(0, 16);
@@ -154,10 +179,10 @@ export default function PaymentGatewayPage() {
     }
   };
 
-  const submitOrderToBackend = async (cleanPhone: string, refPrefix: string) => {
+  const submitOrderToBackend = async (cleanPhone: string) => {
     if (!token) return;
-    const payment_method = method === "COD" ? "COD" : "ONLINE";
-    const res = await apiFetch<{ order_id: number; payment_status: string }>(
+    const payment_method = "ONLINE";
+    return apiFetch<{ order_id: number; payment_status: string; total_amount: number }>(
       "/api/orders",
       {
         method: "POST",
@@ -167,18 +192,10 @@ export default function PaymentGatewayPage() {
           shipping_address: address,
           contact_phone: cleanPhone,
           gift_note: giftNote || null,
-          captcha_token: capToken,
-          captcha_answer: capAnswer,
         }),
       },
       token
     );
-    clearCart();
-    setReceipt({
-      order_id: res.order_id,
-      payment_status: res.payment_status,
-      txn_ref: `${refPrefix}-${res.order_id}-${Date.now().toString().slice(-5)}`,
-    });
   };
 
   const handlePay = async (e: React.FormEvent) => {
@@ -195,50 +212,55 @@ export default function PaymentGatewayPage() {
       setErr("Please enter a complete delivery address.");
       return;
     }
-    if (!capAnswer.trim()) {
-      setErr("Please enter the CAPTCHA code before proceeding.");
+    if (quoteLoading || !deliveryQuote?.serviceable) {
+      setErr(deliveryQuote?.message || "Get a serviceable delivery quote before payment.");
       return;
     }
 
     // If Razorpay Key ID is configured in Admin Settings, launch Razorpay Checkout for online methods
-    if (hasRazorpay && method !== "COD") {
+    if (hasRazorpay) {
       setBusy(true);
-      const loaded = await loadRazorpayScript();
-      if (!loaded || !window.Razorpay) {
-        setBusy(false);
-        setErr("Could not load Razorpay Checkout. Please check your connection or use UPI QR.");
-        return;
-      }
-      const rzp = new window.Razorpay({
-        key: gw.key_id,
-        amount: Math.round(cartTotal * 100),
-        currency: "INR",
-        name: "BuyMeCart",
-        description: `Order payment (${cart.length} items)`,
-        prefill: {
-          name: user.name,
-          email: user.email,
-          contact: cleanPhone,
-          method: method === "UPI" ? "upi" : method === "CARD" ? "card" : "netbanking",
-        },
-        theme: { color: "#E8590C" },
-        handler: async (response: { razorpay_payment_id?: string }) => {
-          try {
-            await submitOrderToBackend(cleanPhone, response.razorpay_payment_id || `RZP-${method}`);
-          } catch (e2) {
-            setErr(e2 instanceof Error ? e2.message : "Order confirmation failed after payment");
-            setCapRefresh((n) => n + 1);
-          } finally {
-            setBusy(false);
-          }
-        },
-        modal: {
-          ondismiss: () => {
-            setBusy(false);
+      try {
+        const loaded = await loadRazorpayScript();
+        if (!loaded || !window.Razorpay) throw new Error("Could not load Razorpay Checkout. Please check your connection.");
+        const order = await submitOrderToBackend(cleanPhone);
+        if (!order) throw new Error("Unable to create your order");
+        const gatewayOrder = await apiFetch<{ key_id: string; gateway_order_id: string; amount: number; currency: string }>(
+          "/api/payments/razorpay/order",
+          { method: "POST", body: JSON.stringify({ order_id: order.order_id }) },
+          token
+        );
+        const rzp = new window.Razorpay({
+          key: gatewayOrder.key_id,
+          order_id: gatewayOrder.gateway_order_id,
+          amount: gatewayOrder.amount,
+          currency: gatewayOrder.currency,
+          name: "BuyMeCart",
+          description: `Order #${order.order_id} (${cart.length} items, delivery included)`,
+          prefill: { name: user.name, email: user.email, contact: cleanPhone },
+          theme: { color: "#E8590C" },
+          handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+            try {
+              const verified = await apiFetch<{ order_id: number; payment_status: string; payment_reference: string }>(
+                "/api/payments/razorpay/verify",
+                { method: "POST", body: JSON.stringify(response) },
+                token
+              );
+              clearCart();
+              setReceipt({ order_id: verified.order_id, payment_status: verified.payment_status, txn_ref: verified.payment_reference });
+            } catch (e2) {
+              setErr(e2 instanceof Error ? e2.message : "Payment verification failed. Contact support with your gateway receipt.");
+            } finally {
+              setBusy(false);
+            }
           },
-        },
-      });
-      rzp.open();
+          modal: { ondismiss: () => setBusy(false) },
+        });
+        rzp.open();
+      } catch (e2) {
+        setErr(e2 instanceof Error ? e2.message : "Unable to start secure payment");
+        setBusy(false);
+      }
       return;
     }
 
@@ -265,10 +287,12 @@ export default function PaymentGatewayPage() {
 
     setBusy(true);
     try {
-      await submitOrderToBackend(cleanPhone, `BMC-${method}`);
+      const order = await submitOrderToBackend(cleanPhone);
+      if (!order) throw new Error("Unable to create your order");
+      clearCart();
+      setReceipt({ order_id: order.order_id, payment_status: order.payment_status, txn_ref: "Awaiting admin payment verification" });
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Payment failed");
-      setCapRefresh((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -301,14 +325,18 @@ export default function PaymentGatewayPage() {
         {receipt ? (
           <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-center space-y-3">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
-            <h2 className="text-xl font-extrabold text-[var(--text)]">Payment &amp; Order Confirmed!</h2>
+            <h2 className="text-xl font-extrabold text-[var(--text)]">
+              {receipt.payment_status === "PAYMENT_PENDING" ? "Order placed — payment pending" : "Order confirmed"}
+            </h2>
             <p className="text-sm text-[var(--text-muted)]">
               Order <strong className="text-[var(--text)]">#{receipt.order_id}</strong> · Status:{" "}
               <strong className="text-[var(--text)]">{receipt.payment_status}</strong> · Ref:{" "}
               <span className="font-mono text-[var(--text)]">{receipt.txn_ref}</span>
             </p>
             <p className="text-xs text-[var(--brand-primary)] font-semibold">
-              Note: You can cancel within 15 minutes from My Orders.
+              {receipt.payment_status === "PAYMENT_PENDING"
+                ? "Payment will show as complete only after it is verified. You can track or cancel within 15 minutes from My Orders."
+                : "You can cancel within 15 minutes from My Orders."}
             </p>
             <Link
               href="/orders"
@@ -348,8 +376,7 @@ export default function PaymentGatewayPage() {
                   { id: "UPI" as const, label: "UPI / QR", icon: Smartphone },
                   { id: "CARD" as const, label: "Debit / Credit Card", icon: CreditCard },
                   { id: "NETBANKING" as const, label: "NetBanking", icon: Building2 },
-                  { id: "COD" as const, label: "Cash on Delivery", icon: Truck },
-                ].map((m) => {
+                ].filter((m) => m.id === "UPI" || hasRazorpay).map((m) => {
                   const Icon = m.icon;
                   const active = method === m.id;
                   return (
@@ -418,7 +445,7 @@ export default function PaymentGatewayPage() {
                           className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--brand-secondary)] px-3.5 py-2 text-xs font-bold text-white hover:opacity-90"
                         >
                           <Smartphone className="h-3.5 w-3.5" />
-                          Pay ₹{cartTotal.toFixed(0)} in UPI App
+                          Pay ₹{grandTotal.toFixed(0)} in UPI App
                         </a>
                         <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text)]">
                           <input
@@ -433,7 +460,7 @@ export default function PaymentGatewayPage() {
                     </>
                   )}
                   <div className="text-xs text-[var(--text-muted)]">
-                    Supports Google Pay, PhonePe, Paytm, Amazon Pay &amp; BHIM UPI.
+                    Supports Google Pay, PhonePe, Paytm, Amazon Pay &amp; BHIM UPI. Payment is confirmed after BuyMeCart verifies receipt.
                     {hasRazorpay && " Razorpay Checkout will open when you click Pay."}
                   </div>
                 </div>
@@ -552,6 +579,11 @@ export default function PaymentGatewayPage() {
 
             <div className="space-y-3">
               <SavedAddressSelector value={address} onChange={setAddress} />
+              <div className={`rounded-xl px-3 py-2 text-xs font-semibold ${deliveryQuote?.serviceable ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-800"}`}>
+                {quoteLoading ? "Getting delivery quote…" : deliveryQuote?.serviceable
+                  ? `${deliveryQuote.delivery_eta} · Delivery ₹${deliveryFee.toFixed(2)}${deliveryQuote.quote_source ? ` · ${deliveryQuote.quote_source}` : ""}`
+                  : deliveryQuote?.message || "Enter a Gorakhpur PIN code to check delivery"}
+              </div>
               <div className="grid gap-2.5 sm:grid-cols-2">
                 <input
                   required
@@ -569,7 +601,6 @@ export default function PaymentGatewayPage() {
                   className={inputCls}
                 />
               </div>
-              <CaptchaBox refreshSignal={capRefresh} onChange={(t, a) => { setCapToken(t); setCapAnswer(a); }} />
             </div>
 
             {err && (
@@ -580,20 +611,17 @@ export default function PaymentGatewayPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
               <div>
-                <div className="text-xs text-[var(--text-muted)]">Total Payable ({cart.length} items)</div>
-                <div className="text-2xl font-extrabold text-[var(--text)]">₹{cartTotal.toFixed(2)}</div>
+                <div className="text-xs text-[var(--text-muted)]">Items: ₹{cartTotal.toFixed(2)} · Tax: ₹{taxAmount.toFixed(2)} · Delivery: ₹{deliveryFee.toFixed(2)}</div>
+                <div className="text-xs text-[var(--text-muted)]">Total payable ({cart.length} items)</div>
+                <div className="text-2xl font-extrabold text-[var(--text)]">₹{grandTotal.toFixed(2)}</div>
               </div>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || quoteLoading || !deliveryQuote?.serviceable}
                 className="flex min-h-[48px] items-center gap-2 rounded-2xl bg-[var(--brand-primary)] px-6 py-3 text-sm font-extrabold text-white shadow-md hover:bg-[var(--brand-primary-hover)] disabled:opacity-60"
               >
                 <ShieldCheck className="h-4 w-4" />
-                {busy
-                  ? "Processing..."
-                  : method === "COD"
-                    ? "Confirm COD Order"
-                    : `Pay ₹${cartTotal.toFixed(0)} via ${method === "NETBANKING" ? "NetBanking" : method}`}
+                {busy ? "Processing..." : `Pay ₹${grandTotal.toFixed(0)} via ${method === "NETBANKING" ? "NetBanking" : method}`}
               </button>
             </div>
           </form>

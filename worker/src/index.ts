@@ -1,4 +1,4 @@
-import { hashPassword, signJwt, verifyJwt, verifyPassword } from "./crypto";
+import { createTotpSecret, hashPassword, signJwt, verifyJwt, verifyPassword, verifyTotp } from "./crypto";
 import { ensureSeeded, renderProductSvg } from "./db";
 
 export interface Env {
@@ -8,10 +8,11 @@ export interface Env {
   GOOGLE_CLIENT_ID?: string;
   MICROSOFT_CLIENT_ID?: string;
   RESEND_API_KEY?: string;
-  FAST2SMS_API_KEY?: string;
+  APP_BASE_URL?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  RAZORPAY_KEY_SECRET?: string;
 }
 
 type DbUser = {
@@ -25,6 +26,13 @@ type DbUser = {
   is_active: number;
   verification_code: string | null;
   internal_partner_name: string | null;
+  two_factor_secret: string | null;
+  two_factor_enabled: number;
+  two_factor_attempts: number;
+  two_factor_locked_until: number | null;
+  password_reset_token_hash: string | null;
+  password_reset_expires_at: number | null;
+  deleted_at: string | null;
   created_at: string;
 };
 
@@ -45,6 +53,21 @@ function err(detail: string, status = 400): Response {
   return json({ detail }, status);
 }
 
+async function hmacHex(secret: string, message: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
+  return Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function safeEqualHex(left: string, right: string): boolean {
+  if (!/^[0-9a-f]+$/i.test(left) || !/^[0-9a-f]+$/i.test(right) || left.length !== right.length) return false;
+  let diff = 0;
+  left = left.toLowerCase();
+  right = right.toLowerCase();
+  for (let i = 0; i < left.length; i++) diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return diff === 0;
+}
+
 function userDto(u: DbUser) {
   return {
     id: u.id,
@@ -58,7 +81,10 @@ function userDto(u: DbUser) {
 }
 
 function jwtSecret(env: Env): string {
-  return env.BUYMECART_JWT_SECRET || "buymecart-cf-worker-secret-2026-9f8e7d6c";
+  if (!env.BUYMECART_JWT_SECRET || env.BUYMECART_JWT_SECRET.length < 32) {
+    throw new Error("BUYMECART_JWT_SECRET must be configured with at least 32 characters");
+  }
+  return env.BUYMECART_JWT_SECRET;
 }
 
 async function getAuthUser(request: Request, env: Env): Promise<DbUser | null> {
@@ -66,9 +92,36 @@ async function getAuthUser(request: Request, env: Env): Promise<DbUser | null> {
   if (!auth || !auth.startsWith("Bearer ")) return null;
   const payload = await verifyJwt(auth.slice(7).trim(), jwtSecret(env));
   if (!payload || !payload.sub) return null;
+  if (payload.purpose && payload.purpose !== "access") return null;
   const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(Number(payload.sub)).first<DbUser>();
   if (!user || !user.is_active) return null;
+  if (
+    (user.role === "admin" || user.role === "distributor") &&
+    (!user.two_factor_enabled || payload.purpose !== "access" || payload.mfa !== true)
+  ) {
+    return null;
+  }
   return user;
+}
+
+async function getTwoFactorUser(
+  request: Request,
+  env: Env
+): Promise<{ user: DbUser; purpose: string; locked: boolean } | null> {
+  const auth = request.headers.get("Authorization");
+  if (!auth || !auth.startsWith("Bearer ")) return null;
+  const payload = await verifyJwt(auth.slice(7).trim(), jwtSecret(env));
+  const purpose = payload?.purpose;
+  if (!payload?.sub || (purpose !== "two_factor_setup" && purpose !== "two_factor_challenge")) return null;
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(Number(payload.sub)).first<DbUser>();
+  if (!user || !user.is_active || (user.role !== "admin" && user.role !== "distributor")) return null;
+  if (purpose === "two_factor_setup" && user.two_factor_enabled) return null;
+  if (purpose === "two_factor_challenge" && !user.two_factor_enabled) return null;
+  return {
+    user,
+    purpose,
+    locked: Boolean(user.two_factor_locked_until && user.two_factor_locked_until > Math.floor(Date.now() / 1000)),
+  };
 }
 
 function cancelSecondsLeft(createdAt: string, orderStatus: string): number {
@@ -82,152 +135,37 @@ async function parseJson<T>(request: Request): Promise<T> {
   return (await request.json()) as T;
 }
 
-function generateCaptchaSvg(code: string): string {
-  const chars = code.split("");
-  const colors = ["#fb923c", "#38bdf8", "#34d399", "#facc15", "#f472b6", "#a78bfa"];
-  const rand = (min: number, max: number) => min + (crypto.getRandomValues(new Uint32Array(1))[0] % (max - min + 1));
-
-  const lines = Array.from({ length: 5 }, () => {
-    const x1 = rand(0, 180);
-    const y1 = rand(0, 56);
-    const x2 = rand(0, 180);
-    const y2 = rand(0, 56);
-    const c = colors[rand(0, colors.length - 1)];
-    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="1.4" opacity="0.45"/>`;
-  }).join("");
-
-  const textEls = chars
-    .map((ch, idx) => {
-      const x = 18 + idx * 25 + rand(-2, 3);
-      const y = 36 + rand(-5, 5);
-      const rot = rand(-18, 18);
-      const c = colors[idx % colors.length];
-      return `<text x="${x}" y="${y}" transform="rotate(${rot} ${x} ${y})" font-family="monospace" font-size="24" font-weight="900" fill="${c}">${ch}</text>`;
-    })
-    .join("");
-
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="56" viewBox="0 0 180 56"><rect width="180" height="56" rx="10" fill="#071329"/>${lines}${textEls}</svg>`;
-  return `data:image/svg+xml;base64,${btoa(svg)}`;
-}
-
-async function verifyCaptcha(token: string | undefined, answer: string | undefined, env: Env): Promise<boolean> {
-  if (!token || !answer) return false;
-  const payload = await verifyJwt(token, jwtSecret(env));
-  if (!payload || typeof payload.captcha_answer !== "string") return false;
-  return payload.captcha_answer === answer.trim().toUpperCase();
-}
-
-async function sendAccountConfirmationEmail(env: Env, email: string, name: string): Promise<void> {
+async function sendPasswordResetEmail(env: Env, email: string, resetUrl: string): Promise<boolean> {
   const { results } = await env.DB.prepare(
     "SELECT key, value FROM app_settings WHERE key IN ('pg_resend_api_key', 'pg_from_email', 'smtp_pass', 'smtp_user')"
   ).all<{ key: string; value: string }>();
   const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
   const resendKey = (cfg.pg_resend_api_key || env.RESEND_API_KEY || (cfg.smtp_pass?.startsWith("re_") ? cfg.smtp_pass : "") || "").trim();
   const fromEmail = (cfg.pg_from_email || cfg.smtp_user || "BuyMeCart <onboarding@resend.dev>").trim();
-  if (!resendKey || !email) return;
+  if (!resendKey || !email) {
+    console.error("Password reset email not sent: Resend is not configured.");
+    return false;
+  }
   try {
-    await fetch("https://api.resend.com/emails", {
+    const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         from: fromEmail,
         to: [email],
-        subject: "Welcome to BuyMeCart — Your Account is Confirmed!",
-        html: `<div style="font-family:sans-serif;padding:16px"><h2>Account Confirmed!</h2><p>Hi ${name || "Customer"},</p><p>Your BuyMeCart account is now verified and active. Enjoy 1-day delivery on fresh sweets, homemade pickles &amp; curated gifts in Gorakhpur &amp; Lucknow.</p></div>`,
+        subject: "Reset your BuyMeCart password",
+        html: `<div style="font-family:sans-serif;padding:16px"><h2>Reset your password</h2><p>Use this link within 1 hour to reset your BuyMeCart password:</p><p><a href="${resetUrl}">Reset password</a></p><p>If you did not request this, you can ignore this email.</p></div>`,
       }),
     });
-  } catch {
-    // non-blocking
-  }
-}
-
-async function deliverOtp(
-  env: Env,
-  opts: { email?: string | null; phone?: string | null; name?: string | null; code: string; purpose: "registration" | "password reset" }
-): Promise<{ email_sent: boolean; sms_sent: boolean; detail: string }> {
-  const { results } = await env.DB.prepare(
-    "SELECT key, value FROM app_settings WHERE key IN ('pg_resend_api_key', 'pg_from_email', 'pg_fast2sms_key', 'smtp_pass', 'smtp_user')"
-  ).all<{ key: string; value: string }>();
-  const cfg = Object.fromEntries(results.map((r) => [r.key, r.value]));
-
-  const resendKey = (cfg.pg_resend_api_key || env.RESEND_API_KEY || (cfg.smtp_pass?.startsWith("re_") ? cfg.smtp_pass : "") || "").trim();
-  const fromEmail = (cfg.pg_from_email || cfg.smtp_user || "BuyMeCart <onboarding@resend.dev>").trim();
-  const smsKey = (cfg.pg_fast2sms_key || env.FAST2SMS_API_KEY || "").trim();
-
-  let email_sent = false;
-  let sms_sent = false;
-  const errors: string[] = [];
-
-  if (resendKey && opts.email) {
-    try {
-      const r = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: [opts.email],
-          subject: `BuyMeCart OTP: ${opts.code} (Valid for 3 minutes)`,
-          html: `<div style="font-family:sans-serif;padding:16px"><h2>BuyMeCart Security OTP</h2><p>Hi ${opts.name || "Customer"},</p><p>Your 6-digit OTP for <strong>${opts.purpose}</strong> is:</p><div style="font-size:28px;font-weight:800;letter-spacing:4px;color:#ea580c;margin:12px 0">${opts.code}</div><p>This OTP is valid for <strong>3 minutes</strong>. Do not share it with anyone.</p></div>`,
-        }),
-      });
-      const rData = (await r.json().catch(() => null)) as { message?: string; name?: string } | null;
-      if (r.ok) {
-        email_sent = true;
-      } else {
-        errors.push(`Email API (${r.status}${rData?.message ? `: ${rData.message}` : ""})`);
-      }
-    } catch {
-      errors.push("Email network error");
+    if (!response.ok) {
+      console.error(`Password reset email delivery failed with status ${response.status}.`);
+      return false;
     }
+    return true;
+  } catch (error) {
+    console.error("Password reset email delivery failed.", error);
+    return false;
   }
-
-  const cleanPhone = (opts.phone || "").replace(/\D/g, "").slice(-10);
-  if (smsKey && /^\d{10}$/.test(cleanPhone)) {
-    try {
-      const s = await fetch("https://www.fast2sms.com/dev/bulkV2", {
-        method: "POST",
-        headers: {
-          authorization: smsKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          route: "q",
-          message: `Your BuyMeCart OTP for ${opts.purpose} is ${opts.code}. Valid for 3 minutes.`,
-          language: "english",
-          numbers: cleanPhone,
-        }),
-      });
-      const sData = (await s.json().catch(() => null)) as { return?: boolean; message?: string | string[] } | null;
-      if (s.ok && sData?.return !== false) {
-        sms_sent = true;
-      } else {
-        const msg = Array.isArray(sData?.message) ? sData?.message.join(", ") : sData?.message;
-        errors.push(`SMS API (${s.status}${msg ? `: ${msg}` : ""})`);
-      }
-    } catch {
-      errors.push("SMS network error");
-    }
-  }
-
-  if (!email_sent && !sms_sent) {
-    return {
-      email_sent,
-      sms_sent,
-      detail: errors.length
-        ? `OTP delivery failed (${errors.join(", ")}). Check API keys in Admin Settings.`
-        : "Email/SMS OTP provider not configured yet. Add Resend API Key (Email) or Fast2SMS Key (SMS) in Admin → Email & Gateway Setup.",
-    };
-  }
-
-  const channels = [email_sent ? "Email" : "", sms_sent ? "SMS" : ""].filter(Boolean).join(" & ");
-  return {
-    email_sent,
-    sms_sent,
-    detail: `6-digit OTP sent via ${channels}. Valid for 3 minutes.`,
-  };
 }
 
 async function runSupportAi(
@@ -430,7 +368,7 @@ Instructions:
         .join(" ");
     } else {
       reply =
-        "I'm BuyMeCart AI Mind! I can help with Sweets & Snacks, Homemade Pickles, Gifts, Toys, 1-day Gorakhpur & Lucknow delivery, OTP/login help, and order tracking. What are you looking for today?";
+        "I'm BuyMeCart AI Mind! I can help with Sweets & Snacks, Homemade Pickles, Gifts, Toys, 1-day Gorakhpur & Lucknow delivery, account access, and order tracking. What are you looking for today?";
     }
   }
 
@@ -498,20 +436,6 @@ export default {
       }
 
       // ─── Auth Routes ─────────────────────────────────────────────────
-      if (path === "/api/auth/captcha" && method === "GET") {
-        const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        const rnd = crypto.getRandomValues(new Uint32Array(6));
-        let code = "";
-        for (let i = 0; i < 6; i++) code += alphabet[rnd[i] % alphabet.length];
-        // 35s TTL gives 30s client window + 5s network grace
-        const captchaToken = await signJwt({ captcha_answer: code }, jwtSecret(env), 1, 35);
-        return json({
-          captcha_token: captchaToken,
-          svg_data_url: generateCaptchaSvg(code),
-          expires_in: 30,
-        });
-      }
-
       if (path === "/api/auth/register" && method === "POST") {
         const body = await parseJson<{
           name: string;
@@ -520,12 +444,8 @@ export default {
           password: string;
           role?: string;
           internal_partner_name?: string;
-          captcha_token?: string;
-          captcha_answer?: string;
         }>(request);
-        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
-          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
-        }
+
         const email = body.email.trim().toLowerCase();
         const existing = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<DbUser>();
         if (existing && existing.is_verified) {
@@ -533,13 +453,12 @@ export default {
         }
 
         const role = body.role === "distributor" ? "distributor" : "customer";
-        const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-        const expiresAt = Math.floor(Date.now() / 1000) + 180; // 3-minute OTP window
         const pwdHash = await hashPassword(body.password);
         let user: DbUser | null = null;
         if (existing && !existing.is_verified) {
           await env.DB.prepare(
-            `UPDATE users SET name = ?, phone = ?, password_hash = ?, role = ?, verification_code = ?, internal_partner_name = ?
+            `UPDATE users SET name = ?, phone = ?, password_hash = ?, role = ?, is_verified = 1,
+             verification_code = NULL, internal_partner_name = ?
              WHERE id = ?`
           )
             .bind(
@@ -547,7 +466,6 @@ export default {
               body.phone || null,
               pwdHash,
               role,
-              `${code}:${expiresAt}`,
               role === "distributor" ? body.internal_partner_name || null : null,
               existing.id
             )
@@ -556,7 +474,7 @@ export default {
         } else {
           const res = await env.DB.prepare(
             `INSERT INTO users (name, email, phone, password_hash, role, is_verified, is_active, verification_code, internal_partner_name)
-             VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)`
+             VALUES (?, ?, ?, ?, ?, 1, 1, NULL, ?)`
           )
             .bind(
               body.name.trim(),
@@ -564,127 +482,77 @@ export default {
               body.phone || null,
               pwdHash,
               role,
-              `${code}:${expiresAt}`,
               role === "distributor" ? body.internal_partner_name || null : null
             )
             .run();
           user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
         }
-        const delivery = await deliverOtp(env, {
-          email,
-          phone: body.phone || null,
-          name: body.name.trim(),
-          code,
-          purpose: "registration",
-        });
-        return json({
-          message: delivery.detail,
-          otp_sent: delivery.email_sent || delivery.sms_sent,
-          expires_in: 180,
-          user: user ? userDto(user) : null,
-        });
-      }
-
-      if (path === "/api/auth/verify" && method === "POST") {
-        const body = await parseJson<{ email: string; code: string }>(request);
-        const ident = (body.email || "").trim().toLowerCase();
-        const user = await env.DB.prepare("SELECT * FROM users WHERE email = ? OR phone = ?").bind(ident, ident).first<DbUser>();
-        if (!user) return err("Account not found", 404);
-        if (!user.is_verified) {
-          const raw = user.verification_code || "";
-          const [expectedCode, expStr] = raw.includes(":") ? raw.split(":") : [raw, "0"];
-          const expTs = Number(expStr || 0);
-          if (expTs > 0 && Math.floor(Date.now() / 1000) > expTs) {
-            return err("OTP expired (3-minute window). Please click Resend OTP.", 400);
-          }
-          if (!expectedCode || expectedCode !== (body.code || "").trim()) {
-            return err("Invalid verification code", 400);
-          }
-          await env.DB.prepare("UPDATE users SET is_verified = 1, verification_code = NULL WHERE id = ?").bind(user.id).run();
-          user.is_verified = 1;
-          await sendAccountConfirmationEmail(env, user.email, user.name);
+        if (!user) return err("Unable to create account.", 500);
+        const response: Record<string, unknown> = {
+          message: "Account created. You can sign in now.",
+          user: userDto(user),
+        };
+        if (role === "customer") {
+          response.access_token = await signJwt(
+            { sub: String(user.id), role: user.role, purpose: "access" },
+            jwtSecret(env)
+          );
         }
-        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
-        return json({ access_token: token, user: userDto(user) });
-      }
-
-      if (path === "/api/auth/resend-otp" && method === "POST") {
-        const body = await parseJson<{ email: string; purpose?: "registration" | "password reset" }>(request);
-        const ident = (body.email || "").trim().toLowerCase();
-        const user = await env.DB.prepare("SELECT id, email, phone, name FROM users WHERE email = ? OR phone = ?")
-          .bind(ident, ident)
-          .first<{ id: number; email: string; phone: string | null; name: string }>();
-        if (!user) return err("Account not found", 404);
-        const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-        const expiresAt = Math.floor(Date.now() / 1000) + 180;
-        await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(`${code}:${expiresAt}`, user.id).run();
-        const delivery = await deliverOtp(env, {
-          email: user.email,
-          phone: user.phone,
-          name: user.name,
-          code,
-          purpose: body.purpose === "password reset" ? "password reset" : "registration",
-        });
-        return json({ message: delivery.detail, otp_sent: delivery.email_sent || delivery.sms_sent, expires_in: 180 });
+        return json(response);
       }
 
       if (path === "/api/auth/forgot-password" && method === "POST") {
         const body = await parseJson<{
-          identifier: string;
-          captcha_token?: string;
-          captcha_answer?: string;
+          email: string;
         }>(request);
-        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
-          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
-        }
-        const idClean = (body.identifier || "").trim().toLowerCase();
-        const user = await env.DB.prepare("SELECT id, email, phone, name FROM users WHERE email = ? OR phone = ?")
-          .bind(idClean, idClean)
-          .first<{ id: number; email: string; phone: string | null; name: string }>();
-        let deliveryMsg = "If an account matches, a 6-digit reset OTP has been sent (valid for 3 minutes).";
-        let otpSent = false;
+        const email = (body.email || "").trim().toLowerCase();
+        const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?")
+          .bind(email)
+          .first<{ id: number; email: string }>();
         if (user) {
-          const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-          const expiresAt = Math.floor(Date.now() / 1000) + 180;
-          await env.DB.prepare("UPDATE users SET verification_code = ? WHERE id = ?").bind(`${code}:${expiresAt}`, user.id).run();
-          const delivery = await deliverOtp(env, {
-            email: user.email,
-            phone: user.phone,
-            name: user.name,
-            code,
-            purpose: "password reset",
-          });
-          deliveryMsg = delivery.detail;
-          otpSent = delivery.email_sent || delivery.sms_sent;
+          const bytes = crypto.getRandomValues(new Uint8Array(32));
+          const resetToken = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(resetToken)));
+          const tokenHash = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+          const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+          await env.DB.prepare(
+            "UPDATE users SET password_reset_token_hash = ?, password_reset_expires_at = ? WHERE id = ?"
+          )
+            .bind(tokenHash, expiresAt, user.id)
+            .run();
+          const appBaseUrl = (env.APP_BASE_URL || new URL(request.url).origin).replace(/\/+$/, "");
+          const resetUrl = `${appBaseUrl}/auth?reset_token=${resetToken}`;
+          if (!(await sendPasswordResetEmail(env, user.email, resetUrl))) {
+            await env.DB.prepare(
+              "UPDATE users SET password_reset_token_hash = NULL, password_reset_expires_at = NULL WHERE id = ?"
+            )
+              .bind(user.id)
+              .run();
+          }
         }
         return json({
-          message: deliveryMsg,
-          otp_sent: otpSent,
-          expires_in: 180,
+          message: "If an account matches, a password reset link will be sent to its email address.",
         });
       }
 
       if (path === "/api/auth/reset-password" && method === "POST") {
-        const body = await parseJson<{ identifier: string; code: string; new_password: string }>(request);
+        const body = await parseJson<{ token: string; new_password: string }>(request);
         if (!body.new_password || body.new_password.length < 6) {
           return err("New password must be at least 6 characters", 400);
         }
-        const idClean = (body.identifier || "").trim().toLowerCase();
-        const user = await env.DB.prepare("SELECT * FROM users WHERE email = ? OR phone = ?").bind(idClean, idClean).first<DbUser>();
-        if (!user) return err("Invalid reset request", 400);
-        const raw = user.verification_code || "";
-        const [expectedCode, expStr] = raw.includes(":") ? raw.split(":") : [raw, "0"];
-        const expTs = Number(expStr || 0);
-        if (expTs > 0 && Math.floor(Date.now() / 1000) > expTs) {
-          return err("OTP expired (3-minute window). Please request a new OTP.", 400);
-        }
-        if (!expectedCode || expectedCode !== (body.code || "").trim()) {
-          return err("Invalid OTP code", 400);
-        }
+        if (!/^[a-f0-9]{64}$/i.test(body.token || "")) return err("Invalid or expired reset link.", 400);
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body.token)));
+        const tokenHash = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
         const newHash = await hashPassword(body.new_password);
-        await env.DB.prepare("UPDATE users SET password_hash = ?, verification_code = NULL, is_verified = 1 WHERE id = ?")
-          .bind(newHash, user.id)
+        const update = await env.DB.prepare(
+          `UPDATE users
+           SET password_hash = ?, password_reset_token_hash = NULL, password_reset_expires_at = NULL,
+               verification_code = NULL, is_verified = 1
+           WHERE password_reset_token_hash = ? AND password_reset_expires_at > ?`
+        )
+          .bind(newHash, tokenHash, Math.floor(Date.now() / 1000))
           .run();
+        if (!update.meta.changes) return err("Invalid or expired reset link.", 400);
         return json({ message: "Password reset successful. You can now sign in." });
       }
 
@@ -692,20 +560,96 @@ export default {
         const body = await parseJson<{
           email: string;
           password: string;
-          captcha_token?: string;
-          captcha_answer?: string;
         }>(request);
-        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
-          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
-        }
         const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(body.email.trim().toLowerCase()).first<DbUser>();
         if (!user || !(await verifyPassword(body.password, user.password_hash))) {
           return err("Invalid email or password", 401);
         }
         if (!user.is_active) return err("Account is disabled", 403);
-        if (!user.is_verified) return err("Account not verified. Please complete OTP verification.", 403);
-        const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
+        if (!user.is_verified) {
+          await env.DB.prepare("UPDATE users SET is_verified = 1, verification_code = NULL WHERE id = ?")
+            .bind(user.id)
+            .run();
+          user.is_verified = 1;
+        }
+        if (user.role === "admin" || user.role === "distributor") {
+          if (user.two_factor_locked_until && user.two_factor_locked_until > Math.floor(Date.now() / 1000)) {
+            return err("Too many invalid authenticator codes. Try again in 10 minutes.", 429);
+          }
+          if (!user.two_factor_enabled) {
+            const secret = createTotpSecret();
+            await env.DB.prepare("UPDATE users SET two_factor_secret = ? WHERE id = ?").bind(secret, user.id).run();
+            const setupToken = await signJwt(
+              { sub: String(user.id), role: user.role, purpose: "two_factor_setup" },
+              jwtSecret(env),
+              24,
+              600
+            );
+            const label = encodeURIComponent(`BuyMeCart:${user.email}`);
+            return json({
+              two_factor_setup_required: true,
+              role: user.role,
+              setup_token: setupToken,
+              secret,
+              otpauth_url: `otpauth://totp/${label}?secret=${secret}&issuer=BuyMeCart&algorithm=SHA1&digits=6&period=30`,
+            });
+          }
+          const challengeToken = await signJwt(
+            { sub: String(user.id), role: user.role, purpose: "two_factor_challenge" },
+            jwtSecret(env),
+            24,
+            300
+          );
+          return json({ two_factor_required: true, role: user.role, challenge_token: challengeToken });
+        }
+        const token = await signJwt(
+          { sub: String(user.id), role: user.role, purpose: "access" },
+          jwtSecret(env)
+        );
         return json({ access_token: token, user: userDto(user) });
+      }
+
+      if (path === "/api/auth/2fa/verify" && method === "POST") {
+        const challenge = await getTwoFactorUser(request, env);
+        if (!challenge) return err("Invalid or expired two-factor request. Please sign in again.", 401);
+        if (challenge.locked) return err("Too many invalid authenticator codes. Try again in 10 minutes.", 429);
+        const body = await parseJson<{ code: string }>(request);
+        if (!challenge.user.two_factor_secret || !(await verifyTotp(challenge.user.two_factor_secret, body.code || ""))) {
+          await env.DB.prepare("UPDATE users SET two_factor_attempts = two_factor_attempts + 1 WHERE id = ?")
+            .bind(challenge.user.id)
+            .run();
+          const attempts = await env.DB.prepare("SELECT two_factor_attempts FROM users WHERE id = ?")
+            .bind(challenge.user.id)
+            .first<{ two_factor_attempts: number }>();
+          if ((attempts?.two_factor_attempts ?? 0) >= 5) {
+            const lockedUntil = Math.floor(Date.now() / 1000) + 600;
+            await env.DB.prepare(
+              "UPDATE users SET two_factor_attempts = 0, two_factor_locked_until = ? WHERE id = ?"
+            )
+              .bind(lockedUntil, challenge.user.id)
+              .run();
+            return err("Too many invalid authenticator codes. Try again in 10 minutes.", 429);
+          }
+          return err("Invalid authenticator code", 401);
+        }
+        if (challenge.purpose === "two_factor_setup") {
+          await env.DB.prepare(
+            "UPDATE users SET two_factor_enabled = 1, two_factor_attempts = 0, two_factor_locked_until = NULL WHERE id = ?"
+          )
+            .bind(challenge.user.id)
+            .run();
+        } else {
+          await env.DB.prepare(
+            "UPDATE users SET two_factor_attempts = 0, two_factor_locked_until = NULL WHERE id = ?"
+          )
+            .bind(challenge.user.id)
+            .run();
+        }
+        const token = await signJwt(
+          { sub: String(challenge.user.id), role: challenge.user.role, purpose: "access", mfa: true },
+          jwtSecret(env)
+        );
+        return json({ access_token: token, user: userDto(challenge.user) });
       }
 
       if (path === "/api/auth/google/config" && method === "GET") {
@@ -812,6 +756,9 @@ export default {
           user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
         }
         if (!user || !user.is_active) return err("Account is disabled", 403);
+        if (user.role === "admin" || user.role === "distributor") {
+          return err("Admin and distributor accounts must sign in with their password and authenticator code.", 403);
+        }
         const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
         return json({ access_token: token, user: userDto(user) });
       }
@@ -843,6 +790,9 @@ export default {
           user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first<DbUser>();
         }
         if (!user || !user.is_active) return err("Account is disabled", 403);
+        if (user.role === "admin" || user.role === "distributor") {
+          return err("Admin and distributor accounts must sign in with their password and authenticator code.", 403);
+        }
         const token = await signJwt({ sub: String(user.id), role: user.role }, jwtSecret(env));
         return json({ access_token: token, user: userDto(user) });
       }
@@ -872,12 +822,21 @@ export default {
         if (!/^\d{6}$/.test(pin)) {
           return json({ serviceable: false, pincode: pin, message: "Enter a valid 6-digit Indian pincode" });
         }
-        const isCoreZone = pin.startsWith("273") || pin.startsWith("226");
+        if (!pin.startsWith("273")) return json({ serviceable: false, pincode: pin, message: "BuyMeCart currently serves Gorakhpur only" });
+        const [feeRow, taxRow] = await Promise.all([
+          env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_delivery_fee'").first<{ value: string }>(),
+          env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_tax_rate'").first<{ value: string }>(),
+        ]);
+        const deliveryFee = Math.max(0, Number(feeRow?.value || 55));
+        const taxRate = Math.max(0, Math.min(100, Number(taxRow?.value || 0)));
         return json({
           serviceable: true,
           pincode: pin,
-          delivery_eta: isCoreZone ? "1-Day Delivery (Gorakhpur / Lucknow Hub)" : "1-Day Express Delivery Available",
-          cod_available: true,
+          delivery_eta: "Gorakhpur local delivery",
+          delivery_fee: deliveryFee,
+          tax_rate: taxRate,
+          quote_source: "Admin-configured estimate; Porter live quote not connected",
+          cod_available: false,
         });
       }
 
@@ -1049,7 +1008,105 @@ export default {
           ifsc: cfg.pg_ifsc || "",
           gateway_url: cfg.pg_gateway_url || "",
           key_id: cfg.pg_key_id || "",
+          razorpay_enabled: Boolean(cfg.pg_key_id && env.RAZORPAY_KEY_SECRET),
         });
+      }
+
+      if (path === "/api/payments/razorpay/order" && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const body = await parseJson<{ order_id: number }>(request);
+        const order = await env.DB.prepare(
+          "SELECT id, total_amount, payment_status, order_status, gateway_order_id FROM orders WHERE id = ? AND customer_id = ?"
+        ).bind(body.order_id, user.id).first<{ id: number; total_amount: number; payment_status: string; order_status: string; gateway_order_id: string | null }>();
+        if (!order) return err("Order not found", 404);
+        if (order.payment_status !== "PAYMENT_PENDING" || order.order_status === "CANCELLED") return err("Order is not awaiting payment", 400);
+        const config = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_key_id'").first<{ value: string }>();
+        if (!config?.value || !env.RAZORPAY_KEY_SECRET) return err("Razorpay server credentials are not configured", 503);
+        if (order.gateway_order_id) return json({ key_id: config.value, gateway_order_id: order.gateway_order_id, amount: Math.round(order.total_amount * 100), currency: "INR" });
+        const response = await fetch("https://api.razorpay.com/v1/orders", {
+          method: "POST",
+          headers: { Authorization: `Basic ${btoa(`${config.value}:${env.RAZORPAY_KEY_SECRET}`)}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ amount: Math.round(order.total_amount * 100), currency: "INR", receipt: `BMC-${order.id}`, notes: { local_order_id: String(order.id) } }),
+        });
+        const result = (await response.json()) as { id?: string; amount?: number; currency?: string; error?: { description?: string } };
+        if (!response.ok || !result.id || result.amount !== Math.round(order.total_amount * 100) || result.currency !== "INR") {
+          return err(result.error?.description || "Unable to create payment gateway order", 502);
+        }
+        await env.DB.prepare("UPDATE orders SET gateway_order_id = ? WHERE id = ? AND customer_id = ? AND payment_status = 'PAYMENT_PENDING'")
+          .bind(result.id, order.id, user.id).run();
+        return json({ key_id: config.value, gateway_order_id: result.id, amount: result.amount, currency: result.currency });
+      }
+
+      if (path === "/api/payments/razorpay/verify" && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user) return err("Authentication required", 401);
+        const body = await parseJson<{ razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }>(request);
+        if (!env.RAZORPAY_KEY_SECRET || !body.razorpay_order_id || !body.razorpay_payment_id || !body.razorpay_signature) return err("Payment verification data is incomplete", 400);
+        const expected = await hmacHex(env.RAZORPAY_KEY_SECRET, `${body.razorpay_order_id}|${body.razorpay_payment_id}`);
+        if (!safeEqualHex(expected, body.razorpay_signature)) return err("Payment signature verification failed", 400);
+        const order = await env.DB.prepare(
+          "SELECT id, total_amount, payment_status, order_status FROM orders WHERE gateway_order_id = ? AND customer_id = ?"
+        ).bind(body.razorpay_order_id, user.id).first<{ id: number; total_amount: number; payment_status: string; order_status: string }>();
+        if (!order) return err("Payment order not found", 404);
+        if (order.payment_status === "PAID") return json({ order_id: order.id, payment_status: "PAID", payment_reference: body.razorpay_payment_id });
+        if (order.payment_status !== "PAYMENT_PENDING" || order.order_status === "CANCELLED") return err("Order is not awaiting payment", 400);
+        const key = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_key_id'").first<{ value: string }>();
+        if (!key?.value) return err("Razorpay key is not configured", 503);
+        const paymentResponse = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(body.razorpay_payment_id)}`, {
+          headers: { Authorization: `Basic ${btoa(`${key.value}:${env.RAZORPAY_KEY_SECRET}`)}` },
+        });
+        const payment = (await paymentResponse.json()) as { id?: string; order_id?: string; amount?: number; currency?: string; status?: string };
+        if (!paymentResponse.ok || payment.order_id !== body.razorpay_order_id || payment.amount !== Math.round(order.total_amount * 100) || payment.currency !== "INR" || payment.status !== "captured") {
+          return err("Gateway has not confirmed the full captured payment", 400);
+        }
+        const eventId = `checkout:${body.razorpay_payment_id}`;
+        const existing = await env.DB.prepare("SELECT id FROM payment_events WHERE provider_event_id = ?").bind(eventId).first();
+        if (!existing) {
+          await env.DB.batch([
+            env.DB.prepare("UPDATE orders SET payment_status = 'PAID', payment_reference = ? WHERE id = ? AND payment_status = 'PAYMENT_PENDING'").bind(body.razorpay_payment_id, order.id),
+            env.DB.prepare("INSERT INTO payment_events (provider, provider_event_id, payment_reference, order_id, event_type, payload) VALUES ('RAZORPAY', ?, ?, ?, 'checkout.verified', ?)").bind(eventId, body.razorpay_payment_id, order.id, JSON.stringify(payment)),
+            env.DB.prepare("INSERT INTO financial_ledger (entry_id, transaction_group_id, order_id, transaction_type, account_code, side, amount, payment_reference) VALUES (?, ?, ?, 'CUSTOMER_COLLECTION', 'GATEWAY_CLEARING', 'DEBIT', ?, ?), (?, ?, ?, 'CUSTOMER_COLLECTION', 'MARKETPLACE_FUNDS', 'CREDIT', ?, ?)")
+              .bind(`${eventId}:debit`, eventId, order.id, order.total_amount, body.razorpay_payment_id, `${eventId}:credit`, eventId, order.id, order.total_amount, body.razorpay_payment_id),
+          ]);
+        }
+        return json({ order_id: order.id, payment_status: "PAID", payment_reference: body.razorpay_payment_id });
+      }
+
+      if (path === "/api/payments/razorpay/webhook" && method === "POST") {
+        if (!env.RAZORPAY_WEBHOOK_SECRET) return err("Razorpay webhook secret is not configured", 503);
+        const signature = request.headers.get("x-razorpay-signature") || "";
+        const raw = await request.text();
+        if (!safeEqualHex(await hmacHex(env.RAZORPAY_WEBHOOK_SECRET, raw), signature)) return err("Invalid webhook signature", 401);
+        const event = JSON.parse(raw) as {
+          event?: string;
+          id?: string;
+          payload?: { payment?: { entity?: { id?: string; order_id?: string; amount?: number; currency?: string; status?: string } } };
+        };
+        if (!event.id) return err("Webhook event ID is required", 400);
+        const providerEventId = `webhook:${event.id}`;
+        const prior = await env.DB.prepare("SELECT id FROM payment_events WHERE provider_event_id = ?").bind(providerEventId).first();
+        if (prior) return json({ received: true, duplicate: true });
+        const payment = event.payload?.payment?.entity;
+        if (event.event !== "payment.captured" || !payment?.order_id || !payment.id || payment.status !== "captured") {
+          await env.DB.prepare("INSERT INTO payment_events (provider, provider_event_id, payment_reference, event_type, payload) VALUES ('RAZORPAY', ?, ?, ?, ?)")
+            .bind(providerEventId, payment?.id || null, event.event || "unknown", raw).run();
+          return json({ received: true });
+        }
+        const order = await env.DB.prepare("SELECT id, total_amount, payment_status, order_status FROM orders WHERE gateway_order_id = ?")
+          .bind(payment.order_id).first<{ id: number; total_amount: number; payment_status: string; order_status: string }>();
+        if (!order) return err("Local order for payment was not found", 404);
+        if (payment.amount !== Math.round(order.total_amount * 100) || payment.currency !== "INR") return err("Captured amount does not match order", 400);
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO payment_events (provider, provider_event_id, payment_reference, order_id, event_type, payload) VALUES ('RAZORPAY', ?, ?, ?, ?, ?)")
+            .bind(providerEventId, payment.id, order.id, event.event, raw),
+          ...(order.payment_status === "PAYMENT_PENDING" && order.order_status !== "CANCELLED" ? [
+            env.DB.prepare("UPDATE orders SET payment_status = 'PAID', payment_reference = ? WHERE id = ? AND payment_status = 'PAYMENT_PENDING'").bind(payment.id, order.id),
+            env.DB.prepare("INSERT INTO financial_ledger (entry_id, transaction_group_id, order_id, transaction_type, account_code, side, amount, payment_reference) VALUES (?, ?, ?, 'CUSTOMER_COLLECTION', 'GATEWAY_CLEARING', 'DEBIT', ?, ?), (?, ?, ?, 'CUSTOMER_COLLECTION', 'MARKETPLACE_FUNDS', 'CREDIT', ?, ?)")
+              .bind(`${providerEventId}:debit`, providerEventId, order.id, order.total_amount, payment.id, `${providerEventId}:credit`, providerEventId, order.id, order.total_amount, payment.id),
+          ] : []),
+        ]);
+        return json({ received: true });
       }
 
       // ─── Authenticated Customer Routes ───────────────────────────────
@@ -1059,16 +1116,29 @@ export default {
         if (!user.is_verified) return err("Please verify your account first", 403);
         const body = await parseJson<{
           items: { product_id: number; quantity: number }[];
-          payment_method: "ONLINE" | "COD";
+          payment_method: "ONLINE";
           shipping_address: string;
           contact_phone?: string;
           gift_note?: string;
-          captcha_token?: string;
-          captcha_answer?: string;
         }>(request);
 
-        if (!(await verifyCaptcha(body.captcha_token, body.captcha_answer, env))) {
-          return err("CAPTCHA expired or incorrect. Please enter the new code.", 400);
+        if (body.payment_method !== "ONLINE") return err("Only online payment is currently available", 400);
+        const addressPin = (body.shipping_address || "").match(/\b273\d{3}\b/);
+        if (!addressPin) return err("Checkout is currently available for Gorakhpur PIN codes (273xxx) only", 400);
+        if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 50) {
+          return err("Cart must contain between 1 and 50 products", 400);
+        }
+        const quantities = new Map<number, number>();
+        for (const item of body.items) {
+          const productId = Number(item.product_id);
+          const quantity = Number(item.quantity);
+          if (!Number.isSafeInteger(productId) || productId < 1 || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 99) {
+            return err("Each product must have a valid ID and quantity between 1 and 99", 400);
+          }
+          quantities.set(productId, (quantities.get(productId) || 0) + quantity);
+        }
+        if ([...quantities.values()].some((quantity) => quantity > 99)) {
+          return err("A product quantity cannot exceed 99", 400);
         }
         const addrClean = (body.shipping_address || "").trim();
         if (addrClean.length < 8) {
@@ -1082,36 +1152,52 @@ export default {
           await env.DB.prepare("UPDATE users SET phone = ? WHERE id = ?").bind(rawPhone, user.id).run();
         }
 
-        let total = 0;
+        let subtotal = 0;
         const resolved: Array<{ prod: Record<string, unknown>; qty: number }> = [];
-        for (const item of body.items) {
+        for (const [productId, quantity] of quantities) {
           const prod = await env.DB.prepare("SELECT * FROM products WHERE id = ? AND is_approved = 1 AND is_active = 1")
-            .bind(item.product_id)
+            .bind(productId)
             .first<Record<string, unknown>>();
-          if (!prod) return err(`Product ${item.product_id} unavailable`, 404);
-          if (Number(prod.stock_qty) < item.quantity) return err(`Insufficient stock for ${prod.name}`, 400);
-          total += Number(prod.selling_price) * item.quantity;
-          resolved.push({ prod, qty: item.quantity });
+          if (!prod) return err(`Product ${productId} unavailable`, 404);
+          if (Number(prod.stock_qty) < quantity) return err(`Insufficient stock for ${prod.name}`, 400);
+          subtotal += Number(prod.selling_price) * quantity;
+          resolved.push({ prod, qty: quantity });
         }
 
-        const payStatus = body.payment_method === "ONLINE" ? "PAID" : "COD_PENDING";
+        // Browser checkout callbacks are not proof of payment. Only a server-verified
+        // gateway webhook/capture flow may mark an online order as paid.
+        const [deliveryFeeRow, taxRateRow] = await Promise.all([
+          env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_delivery_fee'").first<{ value: string }>(),
+          env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_tax_rate'").first<{ value: string }>(),
+        ]);
+        const deliveryFee = Math.max(0, Number(deliveryFeeRow?.value || 55));
+        const taxRate = Math.max(0, Math.min(100, Number(taxRateRow?.value || 0)));
+        const taxAmount = Math.round(subtotal * taxRate) / 100;
+        const total = Math.round((subtotal + taxAmount + deliveryFee) * 100) / 100;
+        const payStatus = "PAYMENT_PENDING";
         const orderRes = await env.DB.prepare(
-          `INSERT INTO orders (customer_id, total_amount, payment_method, payment_status, order_status, shipping_address, gift_note)
-           VALUES (?, ?, ?, ?, 'PLACED', ?, ?)`
+          `INSERT INTO orders (customer_id, total_amount, tax_amount, delivery_fee, payment_method, payment_status, order_status, shipping_address, gift_note)
+           VALUES (?, ?, ?, ?, 'ONLINE', ?, 'PLACED', ?, ?)`
         )
-          .bind(user.id, Math.round(total * 100) / 100, body.payment_method, payStatus, body.shipping_address.trim(), body.gift_note || null)
+          .bind(user.id, total, taxAmount, deliveryFee, payStatus, body.shipping_address.trim(), body.gift_note || null)
           .run();
         const orderId = Number(orderRes.meta.last_row_id);
 
         const stmts: D1PreparedStatement[] = [];
         const distAlerts = new Map<number, string[]>();
-        for (const { prod, qty } of resolved) {
+        let allocatedDeliveryFee = 0;
+        for (const [index, { prod, qty }] of resolved.entries()) {
+          const itemValue = Number(prod.selling_price) * qty;
+          const itemDeliveryFee = index === resolved.length - 1
+            ? Math.round((deliveryFee - allocatedDeliveryFee) * 100) / 100
+            : Math.round((deliveryFee * itemValue / subtotal) * 100) / 100;
+          allocatedDeliveryFee += itemDeliveryFee;
           stmts.push(
             env.DB.prepare("UPDATE products SET stock_qty = stock_qty - ? WHERE id = ?").bind(qty, prod.id),
             env.DB.prepare(
-              `INSERT INTO order_items (order_id, product_id, distributor_id, product_name, category_slug, unit_label, quantity, unit_price, base_cost, fulfillment_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`
-            ).bind(orderId, prod.id, prod.distributor_id, prod.name, prod.category_slug, prod.unit_label, qty, prod.selling_price, prod.base_cost)
+              `INSERT INTO order_items (order_id, product_id, distributor_id, product_name, category_slug, unit_label, quantity, unit_price, base_cost, fulfillment_status, customer_delivery_fee)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`
+            ).bind(orderId, prod.id, prod.distributor_id, prod.name, prod.category_slug, prod.unit_label, qty, prod.selling_price, prod.base_cost, itemDeliveryFee)
           );
           const dId = Number(prod.distributor_id);
           distAlerts.set(dId, [...(distAlerts.get(dId) || []), `${prod.name} x${qty}`]);
@@ -1138,6 +1224,8 @@ export default {
         return json({
           order_id: order?.id,
           total_amount: order?.total_amount,
+          tax_amount: order?.tax_amount,
+          delivery_fee: order?.delivery_fee,
           payment_method: order?.payment_method,
           payment_status: order?.payment_status,
           order_status: order?.order_status,
@@ -1158,9 +1246,13 @@ export default {
           )
             .bind(o.id)
             .all();
+          const { results: refunds } = await env.DB.prepare("SELECT id, amount, status, reason, gateway_reference, created_at FROM refunds WHERE order_id = ? ORDER BY id DESC")
+            .bind(o.id).all();
           out.push({
             id: o.id,
             total_amount: o.total_amount,
+            tax_amount: o.tax_amount ?? 0,
+            delivery_fee: o.delivery_fee ?? 55,
             payment_method: o.payment_method,
             payment_status: o.payment_status,
             order_status: o.order_status,
@@ -1169,6 +1261,7 @@ export default {
             created_at: o.created_at,
             cancel_seconds_left: cancelSecondsLeft(String(o.created_at), String(o.order_status)),
             items,
+            refunds,
           });
         }
         return json(out);
@@ -1192,11 +1285,17 @@ export default {
         const { results: items } = await env.DB.prepare("SELECT product_id, quantity FROM order_items WHERE order_id = ?")
           .bind(orderId)
           .all<{ product_id: number; quantity: number }>();
-        await env.DB.batch([
+        const statements = [
           ...items.map((it) => env.DB.prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id = ?").bind(it.quantity, it.product_id)),
           env.DB.prepare("UPDATE orders SET order_status = 'CANCELLED' WHERE id = ?").bind(orderId),
-        ]);
-        return json({ order_id: orderId, order_status: "CANCELLED" });
+        ];
+        const refundStatus = order.payment_status === "PAID" ? "PENDING" : null;
+        if (refundStatus) {
+          statements.push(env.DB.prepare("INSERT INTO refunds (order_id, amount, status, reason) VALUES (?, ?, 'PENDING', 'Customer cancellation within cancellation window')")
+            .bind(orderId, order.total_amount));
+        }
+        await env.DB.batch(statements);
+        return json({ order_id: orderId, order_status: "CANCELLED", refund_status: refundStatus });
       }
 
       if (path === "/api/ratings/user" && method === "POST") {
@@ -1417,8 +1516,16 @@ export default {
               product_name: it.product_name,
               unit_label: it.unit_label,
               quantity: it.quantity,
+              unit_price: it.unit_price,
+              earning: Math.round(Number(it.unit_price) * Number(it.quantity) * 0.85 * 100) / 100,
+              customer_delivery_fee: it.customer_delivery_fee,
               base_cost: it.base_cost,
               fulfillment_status: it.fulfillment_status,
+              porter_booking_reference: it.porter_booking_reference,
+              porter_quoted_fare: it.porter_quoted_fare,
+              porter_actual_fare: it.porter_actual_fare,
+              porter_cost_verified: Boolean(it.porter_cost_verified),
+              delivery_proof_url: it.delivery_proof_url,
               customer_name: it.customer_name,
               customer_phone: it.customer_phone,
               customer_email: it.customer_email,
@@ -1433,12 +1540,62 @@ export default {
         const dispatchMatch = path.match(/^\/api\/distributor\/orders\/(\d+)\/dispatch$/);
         if (dispatchMatch && method === "PATCH") {
           const itemId = Number(dispatchMatch[1]);
-          const row = await env.DB.prepare("SELECT id FROM order_items WHERE id = ? AND distributor_id = ?")
+          const row = await env.DB.prepare(
+            `SELECT oi.id, o.payment_status FROM order_items oi JOIN orders o ON o.id = oi.order_id
+             WHERE oi.id = ? AND oi.distributor_id = ?`
+          )
             .bind(itemId, dist.id)
-            .first();
+            .first<{ id: number; payment_status: string }>();
           if (!row) return err("Order item not found", 404);
+          if (row.payment_status !== "PAID") return err("Order must be paid before dispatch", 400);
           await env.DB.prepare("UPDATE order_items SET fulfillment_status = 'DISPATCHED' WHERE id = ?").bind(itemId).run();
           return json({ order_item_id: itemId, fulfillment_status: "DISPATCHED" });
+        }
+
+        const deliveryMatch = path.match(/^\/api\/distributor\/orders\/(\d+)\/delivery$/);
+        if (deliveryMatch && method === "PATCH") {
+          const itemId = Number(deliveryMatch[1]);
+          const body = await parseJson<{
+            fulfillment_status: string;
+            porter_booking_reference?: string;
+            porter_quoted_fare?: number;
+            porter_actual_fare?: number;
+            delivery_proof_url?: string;
+          }>(request);
+          const item = await env.DB.prepare(
+            `SELECT oi.id, oi.fulfillment_status, oi.porter_booking_reference, oi.porter_quoted_fare,
+                    oi.porter_actual_fare, oi.delivery_proof_url, o.payment_status
+             FROM order_items oi JOIN orders o ON o.id = oi.order_id
+             WHERE oi.id = ? AND oi.distributor_id = ?`
+          ).bind(itemId, dist.id).first<Record<string, unknown>>();
+          if (!item) return err("Order item not found", 404);
+          if (item.payment_status !== "PAID") return err("Order must be paid before fulfillment", 400);
+          const allowed = ["PROCESSING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "DELIVERED", "DELIVERY_FAILED"];
+          if (!allowed.includes(body.fulfillment_status)) return err("Invalid delivery status", 400);
+          const nextStatus: Record<string, string[]> = {
+            PENDING: ["PROCESSING"],
+            PROCESSING: ["READY_FOR_PICKUP"],
+            READY_FOR_PICKUP: ["OUT_FOR_DELIVERY"],
+            OUT_FOR_DELIVERY: ["DELIVERED", "DELIVERY_FAILED"],
+          };
+          if (!nextStatus[String(item.fulfillment_status)]?.includes(body.fulfillment_status)) return err("Delivery status must follow the fulfillment steps", 400);
+          if (["DELIVERED", "DELIVERY_FAILED"].includes(String(item.fulfillment_status))) return err("Delivery is already complete; contact admin for corrections", 400);
+          const bookingRef = String(body.porter_booking_reference || item.porter_booking_reference || "").trim();
+          const quotedFare = body.porter_quoted_fare ?? Number(item.porter_quoted_fare || 0);
+          const actualFare = body.porter_actual_fare ?? (item.porter_actual_fare === null ? null : Number(item.porter_actual_fare));
+          const proof = String(body.delivery_proof_url || item.delivery_proof_url || "").trim();
+          if (["READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "DELIVERED"].includes(body.fulfillment_status) && (!bookingRef || !Number.isFinite(quotedFare) || quotedFare < 0)) {
+            return err("Add the Porter booking reference and quoted fare before pickup", 400);
+          }
+          if (body.fulfillment_status === "DELIVERED" && (actualFare === null || !Number.isFinite(actualFare) || actualFare < 0 || proof.length < 6)) {
+            return err("Record the actual Porter fare and delivery proof before marking delivered", 400);
+          }
+          await env.DB.prepare(
+            `UPDATE order_items SET fulfillment_status = ?, porter_booking_reference = ?, porter_quoted_fare = ?,
+             porter_actual_fare = ?, delivery_proof_url = ?, delivered_at = CASE WHEN ? = 'DELIVERED' THEN CURRENT_TIMESTAMP ELSE delivered_at END
+             WHERE id = ? AND distributor_id = ?`
+          ).bind(body.fulfillment_status, bookingRef || null, quotedFare || null, actualFare, proof || null, body.fulfillment_status, itemId, dist.id).run();
+          return json({ order_item_id: itemId, fulfillment_status: body.fulfillment_status });
         }
 
         if (path === "/api/distributor/payouts" && method === "GET") {
@@ -1446,16 +1603,23 @@ export default {
             .bind(dist.id)
             .all<Record<string, unknown>>();
           const earnedRow = await env.DB.prepare(
-            "SELECT COALESCE(SUM(base_cost * quantity), 0) as total FROM order_items WHERE distributor_id = ?"
+            "SELECT COALESCE(SUM(net_payable), 0) as total FROM settlement_batches WHERE distributor_id = ? AND status IN ('PENDING_APPROVAL','APPROVED','PAID')"
           )
             .bind(dist.id)
             .first<{ total: number }>();
+          const reviewRow = await env.DB.prepare(
+            "SELECT COALESCE(SUM(net_payable), 0) as total FROM settlement_batches WHERE distributor_id = ? AND status = 'PENDING_APPROVAL'"
+          ).bind(dist.id).first<{ total: number }>();
+          const approvedRow = await env.DB.prepare(
+            "SELECT COALESCE(SUM(net_payable), 0) as total FROM settlement_batches WHERE distributor_id = ? AND status = 'APPROVED'"
+          ).bind(dist.id).first<{ total: number }>();
           const earned = Number(earnedRow?.total || 0);
           const paid = payouts.filter((p) => p.status === "PAID").reduce((s, p) => s + Number(p.amount || 0), 0);
           return json({
             total_earned: Math.round(earned * 100) / 100,
             total_paid: Math.round(paid * 100) / 100,
-            pending_balance: Math.round(Math.max(0, earned - paid) * 100) / 100,
+            pending_balance: Math.round(Number(approvedRow?.total || 0) * 100) / 100,
+            pending_review: Math.round(Number(reviewRow?.total || 0) * 100) / 100,
             history: payouts,
           });
         }
@@ -1485,15 +1649,19 @@ export default {
         if (!admin.is_verified || admin.role !== "admin") return err("Admin access required", 403);
 
         if (path === "/api/admin/overview" && method === "GET") {
-          const rev = await env.DB.prepare("SELECT COALESCE(SUM(total_amount), 0) as v FROM orders").first<{ v: number }>();
+          const rev = await env.DB.prepare(
+            "SELECT COALESCE(SUM(total_amount), 0) as v FROM orders WHERE payment_method = 'ONLINE' AND payment_status = 'PAID'"
+          ).first<{ v: number }>();
           const ord = await env.DB.prepare("SELECT COUNT(*) as v FROM orders").first<{ v: number }>();
-          const cust = await env.DB.prepare("SELECT COUNT(*) as v FROM users WHERE role = 'customer'").first<{ v: number }>();
-          const dist = await env.DB.prepare("SELECT COUNT(*) as v FROM users WHERE role = 'distributor'").first<{ v: number }>();
+          const cust = await env.DB.prepare("SELECT COUNT(*) as v FROM users WHERE role = 'customer' AND deleted_at IS NULL").first<{ v: number }>();
+          const dist = await env.DB.prepare("SELECT COUNT(*) as v FROM users WHERE role = 'distributor' AND deleted_at IS NULL").first<{ v: number }>();
           const { results: cats } = await env.DB.prepare("SELECT slug, name FROM categories").all<{ slug: string; name: string }>();
           const catSales = [];
           for (const c of cats) {
             const r = await env.DB.prepare(
-              "SELECT COALESCE(SUM(unit_price * quantity), 0) as rev, COALESCE(SUM(quantity), 0) as qty FROM order_items WHERE category_slug = ?"
+              `SELECT COALESCE(SUM(oi.unit_price * oi.quantity), 0) as rev, COALESCE(SUM(oi.quantity), 0) as qty
+               FROM order_items oi JOIN orders o ON o.id = oi.order_id
+               WHERE oi.category_slug = ? AND o.payment_method = 'ONLINE' AND o.payment_status = 'PAID'`
             )
               .bind(c.slug)
               .first<{ rev: number; qty: number }>();
@@ -1522,7 +1690,9 @@ export default {
           const { results: dists } = await env.DB.prepare("SELECT * FROM users WHERE role = 'distributor' ORDER BY id DESC").all<DbUser>();
           const out = [];
           for (const d of dists) {
-            const e = await env.DB.prepare("SELECT COALESCE(SUM(base_cost * quantity), 0) as v FROM order_items WHERE distributor_id = ?")
+            const e = await env.DB.prepare(
+              "SELECT COALESCE(SUM(net_payable), 0) as v FROM settlement_batches WHERE distributor_id = ? AND status IN ('PENDING_APPROVAL','APPROVED','PAID')"
+            )
               .bind(d.id)
               .first<{ v: number }>();
             const p = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) as v FROM payouts WHERE distributor_id = ? AND status = 'PAID'")
@@ -1530,6 +1700,10 @@ export default {
               .first<{ v: number }>();
             const earned = Number(e?.v || 0);
             const paid = Number(p?.v || 0);
+            const pending = await env.DB.prepare("SELECT COALESCE(SUM(net_payable), 0) as v FROM settlement_batches WHERE distributor_id = ? AND status = 'APPROVED'")
+              .bind(d.id).first<{ v: number }>();
+            const pendingReview = await env.DB.prepare("SELECT COALESCE(SUM(net_payable), 0) as v FROM settlement_batches WHERE distributor_id = ? AND status = 'PENDING_APPROVAL'")
+              .bind(d.id).first<{ v: number }>();
             out.push({
               id: d.id,
               name: d.name,
@@ -1538,9 +1712,11 @@ export default {
               internal_partner_name: d.internal_partner_name,
               is_verified: Boolean(d.is_verified),
               is_active: Boolean(d.is_active),
+              deleted_at: d.deleted_at,
               total_earned: Math.round(earned * 100) / 100,
               total_paid: Math.round(paid * 100) / 100,
-              pending_balance: Math.round(Math.max(0, earned - paid) * 100) / 100,
+              pending_balance: Math.round(Number(pending?.v || 0) * 100) / 100,
+              pending_review: Math.round(Number(pendingReview?.v || 0) * 100) / 100,
             });
           }
           return json(out);
@@ -1562,6 +1738,7 @@ export default {
               phone: c.phone,
               is_verified: Boolean(c.is_verified),
               is_active: Boolean(c.is_active),
+              deleted_at: c.deleted_at,
               created_at: c.created_at,
               order_count: Number(stats?.cnt || 0),
               total_spent: Math.round(Number(stats?.spent || 0) * 100) / 100,
@@ -1570,10 +1747,118 @@ export default {
           return json(out);
         }
 
+        const userDeleteMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
+        if (userDeleteMatch && method === "DELETE") {
+          const userId = Number(userDeleteMatch[1]);
+          const target = await env.DB.prepare("SELECT id, role, deleted_at FROM users WHERE id = ?")
+            .bind(userId)
+            .first<{ id: number; role: string; deleted_at: string | null }>();
+          if (!target) return err("Account not found", 404);
+          if (target.role !== "customer" && target.role !== "distributor") {
+            return err("Only customer and distributor accounts can be deleted", 403);
+          }
+          if (target.deleted_at) return err("This account has already been deleted", 409);
+
+          const deletedAt = new Date().toISOString();
+          const email = `deleted_${userId}_${Date.now()}@deleted.buymecart.local`;
+          const passwordHash = await hashPassword(crypto.randomUUID());
+          const deletedAccountCheck = `EXISTS (
+            SELECT 1 FROM users
+            WHERE id = ? AND role IN ('customer', 'distributor') AND deleted_at IS NOT NULL
+          )`;
+          const results = await env.DB.batch([
+            env.DB.prepare(
+              `UPDATE users
+               SET name = 'Deleted Account', email = ?, phone = NULL, password_hash = ?,
+                   is_verified = 0, is_active = 0, verification_code = NULL,
+                   internal_partner_name = NULL, two_factor_secret = NULL,
+                   two_factor_enabled = 0, two_factor_attempts = 0,
+                   two_factor_locked_until = NULL, password_reset_token_hash = NULL,
+                   password_reset_expires_at = NULL, deleted_at = ?
+               WHERE id = ? AND role IN ('customer', 'distributor') AND deleted_at IS NULL
+                 AND (
+                   role != 'customer' OR NOT EXISTS (
+                     SELECT 1 FROM orders
+                     WHERE customer_id = users.id
+                       AND order_status NOT IN ('DELIVERED', 'CANCELLED')
+                   )
+                 )
+                 AND (
+                   role != 'distributor' OR NOT EXISTS (
+                     SELECT 1 FROM order_items oi
+                     JOIN orders o ON o.id = oi.order_id
+                     WHERE oi.distributor_id = users.id
+                       AND o.order_status NOT IN ('DELIVERED', 'CANCELLED')
+                   )
+                 )`
+            ).bind(email, passwordHash, deletedAt, userId),
+            env.DB.prepare(
+              `DELETE FROM user_addresses WHERE user_id = ? AND ${deletedAccountCheck}`
+            ).bind(userId, userId),
+            env.DB.prepare(
+              `DELETE FROM reviews WHERE user_id = ? AND ${deletedAccountCheck}`
+            ).bind(userId, userId),
+            env.DB.prepare(
+              `DELETE FROM user_ratings
+               WHERE (rater_id = ? OR target_user_id = ?) AND ${deletedAccountCheck}`
+            ).bind(userId, userId, userId),
+            env.DB.prepare(
+              `DELETE FROM alerts
+               WHERE (recipient_id = ? OR order_id IN (
+                 SELECT id FROM orders WHERE customer_id = ?
+               )) AND ${deletedAccountCheck}`
+            ).bind(userId, userId, userId),
+            env.DB.prepare(
+              `DELETE FROM support_conversations WHERE user_id = ? AND ${deletedAccountCheck}`
+            ).bind(userId, userId),
+            env.DB.prepare(
+              `UPDATE orders SET shipping_address = '[address removed]', gift_note = NULL
+               WHERE customer_id = ?
+                 AND EXISTS (
+                   SELECT 1 FROM users
+                   WHERE id = ? AND role = 'customer' AND deleted_at IS NOT NULL
+                 )`
+            ).bind(userId, userId),
+            env.DB.prepare(
+              `UPDATE products SET is_active = 0
+               WHERE distributor_id = ?
+                 AND EXISTS (
+                   SELECT 1 FROM users
+                   WHERE id = ? AND role = 'distributor' AND deleted_at IS NOT NULL
+                 )`
+            ).bind(userId, userId),
+          ]);
+
+          if (!results[0].meta.changes) {
+            const activeOrders = target.role === "customer"
+              ? await env.DB.prepare(
+                  "SELECT COUNT(*) as count FROM orders WHERE customer_id = ? AND order_status NOT IN ('DELIVERED', 'CANCELLED')"
+                ).bind(userId).first<{ count: number }>()
+              : await env.DB.prepare(
+                  `SELECT COUNT(*) as count FROM order_items oi
+                   JOIN orders o ON o.id = oi.order_id
+                   WHERE oi.distributor_id = ? AND o.order_status NOT IN ('DELIVERED', 'CANCELLED')`
+                ).bind(userId).first<{ count: number }>();
+            if (Number(activeOrders?.count || 0) > 0) {
+              return err("Complete or cancel this account's open orders before deleting it", 409);
+            }
+            return err("Account could not be deleted", 409);
+          }
+
+          return json({ id: userId, deleted: true, deleted_at: deletedAt });
+        }
+
         const userStatusMatch = path.match(/^\/api\/admin\/users\/(\d+)\/status$/);
         if (userStatusMatch && method === "PATCH") {
           const userId = Number(userStatusMatch[1]);
           const body = await parseJson<{ is_active: boolean }>(request);
+          const target = await env.DB.prepare("SELECT role, deleted_at FROM users WHERE id = ?")
+            .bind(userId)
+            .first<{ role: string; deleted_at: string | null }>();
+          if (!target || (target.role !== "customer" && target.role !== "distributor")) {
+            return err("Account not found", 404);
+          }
+          if (target.deleted_at) return err("Deleted accounts cannot be reactivated", 409);
           await env.DB.prepare("UPDATE users SET is_active = ? WHERE id = ?").bind(body.is_active ? 1 : 0, userId).run();
           return json({ id: userId, is_active: Boolean(body.is_active) });
         }
@@ -1673,6 +1958,21 @@ export default {
           return json({ id: prodId, deleted: true });
         }
 
+        const porterVerifyMatch = path.match(/^\/api\/admin\/order-items\/(\d+)\/porter-verify$/);
+        if (porterVerifyMatch && method === "PATCH") {
+          const itemId = Number(porterVerifyMatch[1]);
+          const body = await parseJson<{ verified: boolean; approval_reference?: string }>(request);
+          const item = await env.DB.prepare(
+            "SELECT id, porter_booking_reference, porter_actual_fare, delivery_proof_url, fulfillment_status FROM order_items WHERE id = ?"
+          ).bind(itemId).first<Record<string, unknown>>();
+          if (!item) return err("Order item not found", 404);
+          if (body.verified && (item.fulfillment_status !== "DELIVERED" || !item.porter_booking_reference || item.porter_actual_fare === null || !item.delivery_proof_url)) {
+            return err("Delivered status, booking reference, actual fare, and proof are required for verification", 400);
+          }
+          await env.DB.prepare("UPDATE order_items SET porter_cost_verified = ? WHERE id = ?").bind(body.verified ? 1 : 0, itemId).run();
+          return json({ order_item_id: itemId, porter_cost_verified: Boolean(body.verified), approval_reference: body.approval_reference || String(admin.id) });
+        }
+
         if (path === "/api/admin/orders" && method === "GET") {
           const { results: orders } = await env.DB.prepare(
             "SELECT o.*, u.name as customer_name, u.phone as customer_phone, u.email as customer_email FROM orders o JOIN users u ON o.customer_id = u.id ORDER BY o.id DESC"
@@ -1680,7 +1980,7 @@ export default {
           const res = [];
           for (const o of orders) {
             const { results: items } = await env.DB.prepare(
-              "SELECT product_name, unit_label, quantity, unit_price, fulfillment_status FROM order_items WHERE order_id = ?"
+              "SELECT id AS order_item_id, distributor_id, product_name, unit_label, quantity, unit_price, fulfillment_status, customer_delivery_fee, porter_booking_reference, porter_quoted_fare, porter_actual_fare, porter_cost_verified, delivery_proof_url, delivered_at FROM order_items WHERE order_id = ?"
             )
               .bind(o.id)
               .all();
@@ -1692,6 +1992,8 @@ export default {
               shipping_address: o.shipping_address,
               gift_note: o.gift_note,
               total_amount: o.total_amount,
+              tax_amount: o.tax_amount ?? 0,
+              delivery_fee: o.delivery_fee ?? 55,
               payment_method: o.payment_method,
               payment_status: o.payment_status,
               order_status: o.order_status,
@@ -1702,27 +2004,242 @@ export default {
           return json(res);
         }
 
+        const adminPaymentMatch = path.match(/^\/api\/admin\/orders\/(\d+)\/payment$/);
+        if (adminPaymentMatch && method === "PATCH") {
+          const orderId = Number(adminPaymentMatch[1]);
+          const body = await parseJson<{ payment_reference?: string }>(request);
+          const paymentReference = String(body.payment_reference || "").trim();
+          if (paymentReference.length < 4 || paymentReference.length > 120) return err("Enter the payment transaction reference", 400);
+          const order = await env.DB.prepare("SELECT id, payment_method, payment_status, order_status FROM orders WHERE id = ?")
+            .bind(orderId)
+            .first<{ id: number; payment_method: string; payment_status: string; order_status: string }>();
+          if (!order) return err("Order not found", 404);
+          if (order.order_status === "CANCELLED") return err("Cannot confirm payment for a cancelled order", 400);
+          if (order.payment_method !== "ONLINE" || order.payment_status !== "PAYMENT_PENDING") {
+            return err("Only pending online payments can be confirmed", 400);
+          }
+          const group = `admin-confirm:${orderId}:${paymentReference}`;
+          await env.DB.batch([
+            env.DB.prepare("UPDATE orders SET payment_status = 'PAID', payment_reference = ? WHERE id = ? AND payment_status = 'PAYMENT_PENDING'").bind(paymentReference, orderId),
+            env.DB.prepare("INSERT INTO payment_events (provider, provider_event_id, payment_reference, order_id, event_type, payload) VALUES ('ADMIN_RECONCILIATION', ?, ?, ?, 'payment.confirmed', ?)").bind(group, paymentReference, orderId, JSON.stringify({ admin_id: admin.id, verified_manually: true })),
+            env.DB.prepare("INSERT INTO financial_ledger (entry_id, transaction_group_id, order_id, transaction_type, account_code, side, amount, payment_reference, approval_reference) VALUES (?, ?, ?, 'CUSTOMER_COLLECTION', 'GATEWAY_CLEARING', 'DEBIT', ?, ?, ?), (?, ?, ?, 'CUSTOMER_COLLECTION', 'MARKETPLACE_FUNDS', 'CREDIT', ?, ?, ?)")
+              .bind(`${group}:debit`, group, orderId, order.total_amount, paymentReference, String(admin.id), `${group}:credit`, group, orderId, order.total_amount, paymentReference, String(admin.id)),
+          ]);
+          return json({ order_id: orderId, payment_status: "PAID" });
+        }
+
         const adminOrdStatusMatch = path.match(/^\/api\/admin\/orders\/(\d+)\/status$/);
         if (adminOrdStatusMatch && method === "PATCH") {
           const orderId = Number(adminOrdStatusMatch[1]);
           const body = await parseJson<{ order_status: string }>(request);
-          const order = await env.DB.prepare("SELECT id FROM orders WHERE id = ?").bind(orderId).first();
+          const allowedStatuses = ["PLACED", "PACKED", "DISPATCHED", "DELIVERED", "CANCELLED"];
+          if (!allowedStatuses.includes(body.order_status)) return err("Invalid order status", 400);
+          const order = await env.DB.prepare("SELECT id, payment_status FROM orders WHERE id = ?").bind(orderId).first<{ id: number; payment_status: string }>();
           if (!order) return err("Order not found", 404);
-          await env.DB.prepare("UPDATE orders SET order_status = ? WHERE id = ?").bind(body.order_status, orderId).run();
-          if (body.order_status === "DELIVERED") {
-            await env.DB.prepare("UPDATE orders SET payment_status = 'PAID' WHERE id = ?").bind(orderId).run();
+          if (["PACKED", "DISPATCHED", "DELIVERED"].includes(body.order_status) && order.payment_status !== "PAID") {
+            return err("Order must be paid before fulfillment", 400);
           }
+          await env.DB.prepare("UPDATE orders SET order_status = ? WHERE id = ?").bind(body.order_status, orderId).run();
           return json({ order_id: orderId, order_status: body.order_status });
         }
 
+        if (path === "/api/admin/settlements" && method === "GET") {
+          const { results } = await env.DB.prepare(
+            `SELECT sb.*, u.name AS distributor_name, u.internal_partner_name
+             FROM settlement_batches sb JOIN users u ON u.id = sb.distributor_id ORDER BY sb.business_date DESC, sb.id DESC`
+          ).all<Record<string, unknown>>();
+          const detailed = [];
+          for (const batch of results) {
+            const { results: items } = await env.DB.prepare(
+              `SELECT si.order_item_id, oi.order_id, oi.product_name, si.product_value, si.commission_amount,
+                      si.distributor_share, si.delivery_reimbursement
+               FROM settlement_items si JOIN order_items oi ON oi.id = si.order_item_id
+               WHERE si.settlement_batch_id = ? ORDER BY oi.order_id, oi.id`
+            ).bind(batch.id).all<Record<string, unknown>>();
+            detailed.push({ ...batch, items });
+          }
+          return json(detailed);
+        }
+
+        if (path === "/api/admin/refunds" && method === "GET") {
+          const { results } = await env.DB.prepare(
+            `SELECT r.*, o.payment_reference, o.gateway_order_id, u.name AS customer_name, u.email AS customer_email
+             FROM refunds r JOIN orders o ON o.id = r.order_id JOIN users u ON u.id = o.customer_id
+             ORDER BY r.created_at DESC`
+          ).all<Record<string, unknown>>();
+          return json(results);
+        }
+
+        const refundCompleteMatch = path.match(/^\/api\/admin\/refunds\/(\d+)\/complete$/);
+        if (refundCompleteMatch && method === "POST") {
+          const refundId = Number(refundCompleteMatch[1]);
+          const body = await parseJson<{ manual_reference?: string }>(request);
+          const refund = await env.DB.prepare(
+            `SELECT r.*, o.payment_reference, o.gateway_order_id, o.total_amount
+             FROM refunds r JOIN orders o ON o.id = r.order_id WHERE r.id = ?`
+          ).bind(refundId).first<Record<string, unknown>>();
+          if (!refund) return err("Refund request not found", 404);
+          if (refund.status !== "PENDING") return err("Refund request is not pending", 400);
+          let refundReference = String(body.manual_reference || "").trim();
+          let accountCode = "CASH_AT_BANK";
+          if (refund.gateway_order_id && refund.payment_reference && env.RAZORPAY_KEY_SECRET) {
+            const key = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'pg_key_id'").first<{ value: string }>();
+            if (!key?.value) return err("Razorpay key is not configured", 503);
+            const response = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(String(refund.payment_reference))}/refund`, {
+              method: "POST",
+              headers: { Authorization: `Basic ${btoa(`${key.value}:${env.RAZORPAY_KEY_SECRET}`)}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ amount: Math.round(Number(refund.amount) * 100), notes: { local_refund_id: String(refundId) } }),
+            });
+            const result = (await response.json()) as { id?: string; error?: { description?: string } };
+            if (!response.ok || !result.id) return err(result.error?.description || "Gateway refund failed", 502);
+            refundReference = result.id;
+            accountCode = "GATEWAY_CLEARING";
+          }
+          if (refundReference.length < 4 || refundReference.length > 120) return err("Enter a refund transaction reference", 400);
+          const group = `refund:${refundId}`;
+          const completedTotal = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) as amount FROM refunds WHERE order_id = ? AND status = 'COMPLETED'")
+            .bind(refund.order_id).first<{ amount: number }>();
+          const nextRefundTotal = Number(completedTotal?.amount || 0) + Number(refund.amount);
+          const nextPaymentStatus = nextRefundTotal >= Number(refund.total_amount) ? "REFUNDED" : "PARTIALLY_REFUNDED";
+          await env.DB.batch([
+            env.DB.prepare("UPDATE refunds SET status = 'COMPLETED', gateway_reference = ?, approved_by = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'PENDING'")
+              .bind(refundReference, admin.id, refundId),
+            env.DB.prepare("UPDATE orders SET payment_status = ? WHERE id = ?").bind(nextPaymentStatus, refund.order_id),
+            env.DB.prepare("INSERT INTO financial_ledger (entry_id, transaction_group_id, order_id, transaction_type, account_code, side, amount, payment_reference, approval_reference, reversal_reference) VALUES (?, ?, ?, 'CUSTOMER_REFUND', 'CUSTOMER_REFUNDS', 'DEBIT', ?, ?, ?, ?), (?, ?, ?, 'CUSTOMER_REFUND', ?, 'CREDIT', ?, ?, ?, ?)")
+              .bind(`${group}:debit`, group, refund.order_id, refund.amount, refundReference, String(admin.id), String(refund.order_id), `${group}:credit`, group, refund.order_id, accountCode, refund.amount, refundReference, String(admin.id), String(refund.order_id)),
+          ]);
+          return json({ refund_id: refundId, status: "COMPLETED", gateway_reference: refundReference, payment_status: nextPaymentStatus });
+        }
+
+        if (path === "/api/admin/settlements/generate" && method === "POST") {
+          const body = await parseJson<{ business_date?: string }>(request);
+          const businessDate = String(body.business_date || new Date().toISOString().slice(0, 10));
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) return err("Business date must use YYYY-MM-DD", 400);
+          const { results: eligible } = await env.DB.prepare(
+            `SELECT oi.id, oi.distributor_id, oi.unit_price, oi.quantity, oi.customer_delivery_fee,
+                    oi.porter_actual_fare, o.id AS order_id
+             FROM order_items oi JOIN orders o ON o.id = oi.order_id
+             WHERE o.payment_method = 'ONLINE' AND o.payment_status = 'PAID' AND o.order_status = 'DELIVERED'
+               AND oi.fulfillment_status = 'DELIVERED' AND oi.porter_cost_verified = 1
+               AND date(oi.delivered_at) = ?
+               AND oi.id NOT IN (SELECT order_item_id FROM settlement_items)`
+          ).bind(businessDate).all<Record<string, number>>();
+          if (!eligible.length) return err("No paid, delivered, Porter-verified items are eligible for this date", 400);
+          const grouped = new Map<number, typeof eligible>();
+          for (const item of eligible) grouped.set(item.distributor_id, [...(grouped.get(item.distributor_id) || []), item]);
+          const created: Array<{ id: number; distributor_id: number; net_payable: number }> = [];
+          for (const [distributorId, items] of grouped) {
+            const existing = await env.DB.prepare("SELECT id FROM settlement_batches WHERE distributor_id = ? AND business_date = ?")
+              .bind(distributorId, businessDate).first();
+            if (existing) continue;
+            const productValue = items.reduce((sum, item) => sum + Math.round(item.unit_price * item.quantity * 100) / 100, 0);
+            const commission = Math.round(productValue * 0.15 * 100) / 100;
+            const deliveryReimbursement = items.reduce((sum, item) => sum + Number(item.porter_actual_fare || 0), 0);
+            const netPayable = Math.round((productValue - commission + deliveryReimbursement) * 100) / 100;
+            const result = await env.DB.prepare(
+              `INSERT INTO settlement_batches (distributor_id, business_date, product_value, commission_amount, delivery_reimbursement, net_payable)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            ).bind(distributorId, businessDate, productValue, commission, deliveryReimbursement, netPayable).run();
+            const batchId = Number(result.meta.last_row_id);
+            const itemStatements = items.map((item) => {
+              const value = Math.round(item.unit_price * item.quantity * 100) / 100;
+              const itemCommission = Math.round(value * 0.15 * 100) / 100;
+              return env.DB.prepare(
+                `INSERT INTO settlement_items (settlement_batch_id, order_item_id, product_value, commission_amount, distributor_share, delivery_reimbursement)
+                 VALUES (?, ?, ?, ?, ?, ?)`
+              ).bind(batchId, item.id, value, itemCommission, Math.round((value - itemCommission) * 100) / 100, Number(item.porter_actual_fare || 0));
+            });
+            if (itemStatements.length) await env.DB.batch(itemStatements);
+            created.push({ id: batchId, distributor_id: distributorId, net_payable: netPayable });
+          }
+          return json({ business_date: businessDate, batches: created }, 201);
+        }
+
+        const settlementApproveMatch = path.match(/^\/api\/admin\/settlements\/(\d+)\/approve$/);
+        if (settlementApproveMatch && method === "PATCH") {
+          const batchId = Number(settlementApproveMatch[1]);
+          const body = await parseJson<{ approval_reference: string; approved_adjustments?: number; deductions?: number }>(request);
+          const approvalReference = String(body.approval_reference || "").trim();
+          if (approvalReference.length < 4 || approvalReference.length > 120) return err("Enter an approval reference", 400);
+          const batch = await env.DB.prepare("SELECT * FROM settlement_batches WHERE id = ?").bind(batchId).first<Record<string, unknown>>();
+          if (!batch) return err("Settlement batch not found", 404);
+          if (batch.status !== "PENDING_APPROVAL") return err("Settlement batch is not awaiting approval", 400);
+          const approvedAdjustments = Math.round(Number(body.approved_adjustments || 0) * 100) / 100;
+          const deductions = Math.round(Number(body.deductions || 0) * 100) / 100;
+          if (!Number.isFinite(approvedAdjustments) || approvedAdjustments < 0 || !Number.isFinite(deductions) || deductions < 0) return err("Adjustments and deductions must be non-negative amounts", 400);
+          const netPayable = Math.round((Number(batch.net_payable) + approvedAdjustments - deductions) * 100) / 100;
+          if (netPayable < 0) return err("Deductions cannot exceed the batch payable", 400);
+          const items = await env.DB.prepare(
+            `SELECT si.*, oi.order_id, oi.customer_delivery_fee, oi.porter_actual_fare
+             FROM settlement_items si JOIN order_items oi ON oi.id = si.order_item_id WHERE si.settlement_batch_id = ?`
+          ).bind(batchId).all<Record<string, number>>();
+          const ledger: D1PreparedStatement[] = [];
+          for (const item of items.results) {
+            const productGroup = `settlement:${batchId}:item:${item.order_item_id}:product`;
+            ledger.push(env.DB.prepare(
+              `INSERT INTO financial_ledger (entry_id, transaction_group_id, order_id, distributor_id, transaction_type, account_code, side, amount, settlement_batch_id, approval_reference)
+               VALUES (?, ?, ?, ?, 'PRODUCT_SETTLEMENT', 'MARKETPLACE_FUNDS', 'DEBIT', ?, ?, ?),
+                      (?, ?, ?, ?, 'PLATFORM_COMMISSION', 'COMMISSION_INCOME', 'CREDIT', ?, ?, ?),
+                      (?, ?, ?, ?, 'DISTRIBUTOR_PAYABLE', 'DISTRIBUTOR_PAYABLE', 'CREDIT', ?, ?, ?)`
+            ).bind(`${productGroup}:1`, productGroup, item.order_id, batch.distributor_id, item.product_value, batchId, approvalReference,
+              `${productGroup}:2`, productGroup, item.order_id, batch.distributor_id, item.commission_amount, batchId, approvalReference,
+              `${productGroup}:3`, productGroup, item.order_id, batch.distributor_id, item.distributor_share, batchId, approvalReference));
+            const reimbursement = Number(item.delivery_reimbursement || 0);
+            if (reimbursement > 0) {
+              const collection = Number(item.customer_delivery_fee || 0);
+              const logisticsGroup = `settlement:${batchId}:item:${item.order_item_id}:delivery`;
+              const covered = Math.min(collection, reimbursement);
+              if (covered > 0) ledger.push(env.DB.prepare(
+                `INSERT INTO financial_ledger (entry_id, transaction_group_id, order_id, distributor_id, transaction_type, account_code, side, amount, settlement_batch_id, approval_reference)
+                 VALUES (?, ?, ?, ?, 'DELIVERY_REIMBURSEMENT', 'DELIVERY_COLLECTION', 'DEBIT', ?, ?, ?),
+                        (?, ?, ?, ?, 'DELIVERY_REIMBURSEMENT', 'DISTRIBUTOR_PAYABLE', 'CREDIT', ?, ?, ?)`
+              ).bind(`${logisticsGroup}:collection-debit`, logisticsGroup, item.order_id, batch.distributor_id, covered, batchId, approvalReference,
+                `${logisticsGroup}:seller-credit`, logisticsGroup, item.order_id, batch.distributor_id, covered, batchId, approvalReference));
+              if (reimbursement > collection) ledger.push(env.DB.prepare(
+                `INSERT INTO financial_ledger (entry_id, transaction_group_id, order_id, distributor_id, transaction_type, account_code, side, amount, settlement_batch_id, approval_reference)
+                 VALUES (?, ?, ?, ?, 'DELIVERY_OVERRUN', 'LOGISTICS_EXPENSE', 'DEBIT', ?, ?, ?),
+                        (?, ?, ?, ?, 'DELIVERY_OVERRUN', 'DISTRIBUTOR_PAYABLE', 'CREDIT', ?, ?, ?)`
+              ).bind(`${logisticsGroup}:overrun-debit`, logisticsGroup, item.order_id, batch.distributor_id, reimbursement - collection, batchId, approvalReference,
+                `${logisticsGroup}:overrun-credit`, logisticsGroup, item.order_id, batch.distributor_id, reimbursement - collection, batchId, approvalReference));
+            }
+          }
+          if (approvedAdjustments > 0) {
+            const group = `settlement:${batchId}:approved-adjustment`;
+            ledger.push(env.DB.prepare("INSERT INTO financial_ledger (entry_id, transaction_group_id, distributor_id, transaction_type, account_code, side, amount, settlement_batch_id, approval_reference) VALUES (?, ?, ?, 'APPROVED_ADJUSTMENT', 'ADJUSTMENT_EXPENSE', 'DEBIT', ?, ?, ?), (?, ?, ?, 'APPROVED_ADJUSTMENT', 'DISTRIBUTOR_PAYABLE', 'CREDIT', ?, ?, ?)")
+              .bind(`${group}:debit`, group, batch.distributor_id, approvedAdjustments, batchId, approvalReference, `${group}:credit`, group, batch.distributor_id, approvedAdjustments, batchId, approvalReference));
+          }
+          if (deductions > 0) {
+            const group = `settlement:${batchId}:deduction`;
+            ledger.push(env.DB.prepare("INSERT INTO financial_ledger (entry_id, transaction_group_id, distributor_id, transaction_type, account_code, side, amount, settlement_batch_id, approval_reference) VALUES (?, ?, ?, 'SETTLEMENT_DEDUCTION', 'DISTRIBUTOR_PAYABLE', 'DEBIT', ?, ?, ?), (?, ?, ?, 'SETTLEMENT_DEDUCTION', 'ADJUSTMENT_RECOVERY', 'CREDIT', ?, ?, ?)")
+              .bind(`${group}:debit`, group, batch.distributor_id, deductions, batchId, approvalReference, `${group}:credit`, group, batch.distributor_id, deductions, batchId, approvalReference));
+          }
+          await env.DB.batch([
+            env.DB.prepare("UPDATE settlement_batches SET status = 'APPROVED', approval_reference = ?, approved_adjustments = ?, deductions = ?, net_payable = ?, approved_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'PENDING_APPROVAL'").bind(approvalReference, approvedAdjustments, deductions, netPayable, batchId),
+            ...ledger,
+          ]);
+          return json({ settlement_batch_id: batchId, status: "APPROVED" });
+        }
+
+        const settlementPayMatch = path.match(/^\/api\/admin\/settlements\/(\d+)\/pay$/);
+        if (settlementPayMatch && method === "POST") {
+          const batchId = Number(settlementPayMatch[1]);
+          const body = await parseJson<{ payout_reference: string }>(request);
+          const payoutReference = String(body.payout_reference || "").trim();
+          if (payoutReference.length < 4 || payoutReference.length > 120) return err("Enter the actual payout transaction reference", 400);
+          const batch = await env.DB.prepare("SELECT * FROM settlement_batches WHERE id = ?").bind(batchId).first<Record<string, unknown>>();
+          if (!batch) return err("Settlement batch not found", 404);
+          if (batch.status !== "APPROVED") return err("Settlement must be approved before payout", 400);
+          await env.DB.batch([
+            env.DB.prepare("UPDATE settlement_batches SET status = 'PAID', payout_reference = ?, paid_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'APPROVED'").bind(payoutReference, batchId),
+            env.DB.prepare("INSERT INTO payouts (distributor_id, amount, status, reference_note, settlement_batch_id) VALUES (?, ?, 'PAID', ?, ?)").bind(batch.distributor_id, batch.net_payable, payoutReference, batchId),
+            env.DB.prepare("INSERT INTO financial_ledger (entry_id, transaction_group_id, distributor_id, transaction_type, account_code, side, amount, settlement_batch_id, approval_reference) VALUES (?, ?, ?, 'DISTRIBUTOR_PAYOUT', 'DISTRIBUTOR_PAYABLE', 'DEBIT', ?, ?, ?), (?, ?, ?, 'DISTRIBUTOR_PAYOUT', 'CASH_AT_BANK', 'CREDIT', ?, ?, ?)")
+              .bind(`settlement:${batchId}:payout:debit`, `settlement:${batchId}:payout`, batch.distributor_id, batch.net_payable, batchId, String(admin.id), `settlement:${batchId}:payout:credit`, `settlement:${batchId}:payout`, batch.distributor_id, batch.net_payable, batchId, String(admin.id)),
+          ]);
+          return json({ settlement_batch_id: batchId, status: "PAID", payout_reference: payoutReference });
+        }
+
         if (path === "/api/admin/payouts" && method === "POST") {
-          const body = await parseJson<{ distributor_id: number; amount: number; reference_note?: string }>(request);
-          const dist = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND role = 'distributor'").bind(body.distributor_id).first();
-          if (!dist) return err("Distributor not found", 404);
-          const res = await env.DB.prepare("INSERT INTO payouts (distributor_id, amount, status, reference_note) VALUES (?, ?, 'PAID', ?)")
-            .bind(body.distributor_id, body.amount, body.reference_note || "BuyMeCart Payout")
-            .run();
-          return json({ id: res.meta.last_row_id, amount: body.amount, status: "PAID" });
+          return err("Create, approve, and pay a settlement batch instead", 410);
         }
 
         if (path === "/api/admin/alerts" && method === "GET") {

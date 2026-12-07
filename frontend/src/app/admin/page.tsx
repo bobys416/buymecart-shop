@@ -25,9 +25,9 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, isVideoMedia, mediaUrl } from "@/lib/api";
-import { useApp } from "@/context/AppContext";
+import { UserProfile, useApp } from "@/context/AppContext";
 import ImageStudioModal from "@/components/ImageStudioModal";
-import { CaptchaBox } from "@/components/CaptchaBox";
+import { TwoFactorChallenge, TwoFactorPrompt } from "@/components/TwoFactorPrompt";
 
 interface AlertItem {
   id: number;
@@ -66,11 +66,13 @@ interface AdminOrder {
   shipping_address?: string;
   gift_note?: string | null;
   total_amount: number;
+  tax_amount: number;
+  delivery_fee: number;
   payment_method: string;
   payment_status: string;
   order_status: string;
   created_at: string;
-  items: { product_name: string; unit_label: string; quantity: number; unit_price: number; fulfillment_status: string }[];
+  items: { order_item_id: number; distributor_id: number; product_name: string; unit_label: string; quantity: number; unit_price: number; fulfillment_status: string; customer_delivery_fee: number; porter_booking_reference?: string; porter_quoted_fare?: number; porter_actual_fare?: number; porter_cost_verified?: boolean; delivery_proof_url?: string }[];
 }
 
 interface AdminProduct {
@@ -93,12 +95,14 @@ interface AdminDistributor {
   name: string;
   email: string;
   phone?: string;
-  internal_partner_name: string;
+  internal_partner_name: string | null;
   is_verified?: boolean;
   is_active?: boolean;
+  deleted_at?: string | null;
   total_earned: number;
   total_paid: number;
   pending_balance: number;
+  pending_review?: number;
 }
 
 interface AdminCustomer {
@@ -108,12 +112,43 @@ interface AdminCustomer {
   phone?: string | null;
   is_verified: boolean;
   is_active: boolean;
+  deleted_at?: string | null;
   created_at: string;
   order_count: number;
   total_spent: number;
 }
 
-type AdminTab = "overview" | "orders" | "catalog" | "distributors" | "settings";
+type AdminTab = "overview" | "orders" | "catalog" | "distributors" | "settlements" | "settings";
+
+interface SettlementBatch {
+  id: number;
+  distributor_id: number;
+  distributor_name: string;
+  internal_partner_name?: string | null;
+  business_date: string;
+  product_value: number;
+  commission_amount: number;
+  delivery_reimbursement: number;
+  approved_adjustments: number;
+  deductions: number;
+  net_payable: number;
+  status: "PENDING_APPROVAL" | "APPROVED" | "PAID" | "ON_HOLD";
+  approval_reference?: string | null;
+  payout_reference?: string | null;
+  items: { order_item_id: number; order_id: number; product_name: string; product_value: number; commission_amount: number; distributor_share: number; delivery_reimbursement: number }[];
+}
+
+interface RefundRecord {
+  id: number;
+  order_id: number;
+  amount: number;
+  status: string;
+  reason: string;
+  customer_name: string;
+  payment_reference?: string | null;
+  gateway_order_id?: string | null;
+  gateway_reference?: string | null;
+}
 
 export default function AdminPage() {
   const { user, token, authReady, setSession, logout } = useApp();
@@ -122,6 +157,8 @@ export default function AdminPage() {
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [distributors, setDistributors] = useState<AdminDistributor[]>([]);
+  const [settlements, setSettlements] = useState<SettlementBatch[]>([]);
+  const [refunds, setRefunds] = useState<RefundRecord[]>([]);
   const [customers, setCustomers] = useState<AdminCustomer[]>([]);
   const [editingProduct, setEditingProduct] = useState<AdminProduct | null>(null);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
@@ -150,6 +187,8 @@ export default function AdminPage() {
     pg_mode: "TEST",
     pg_upi_vpa: "buymecart@okicici",
     pg_key_id: "",
+    pg_delivery_fee: "55",
+    pg_tax_rate: "0",
   });
 
   // Login state
@@ -157,9 +196,8 @@ export default function AdminPage() {
   const [loginPass, setLoginPass] = useState("");
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
-  const [adminCapToken, setAdminCapToken] = useState("");
-  const [adminCapAnswer, setAdminCapAnswer] = useState("");
-  const [adminCapRefresh, setAdminCapRefresh] = useState(0);
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState<TwoFactorChallenge | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
 
   // Add Item state
   const [newItemName, setNewItemName] = useState("");
@@ -176,18 +214,22 @@ export default function AdminPage() {
 
   const loadAll = async () => {
     if (!token) return;
-    const [ov, ord, pr, ds, cs, al] = await Promise.all([
+    const [ov, ord, pr, ds, cs, al, st, rf] = await Promise.all([
       apiFetch<Overview>("/api/admin/overview", {}, token),
       apiFetch<AdminOrder[]>("/api/admin/orders", {}, token),
       apiFetch<AdminProduct[]>("/api/admin/products", {}, token),
       apiFetch<AdminDistributor[]>("/api/admin/distributors", {}, token),
       apiFetch<AdminCustomer[]>("/api/admin/customers", {}, token),
       apiFetch<{ unread_count: number; alerts: AlertItem[] }>("/api/admin/alerts", {}, token),
+      apiFetch<SettlementBatch[]>("/api/admin/settlements", {}, token),
+      apiFetch<RefundRecord[]>("/api/admin/refunds", {}, token),
     ]);
     setOverview(ov);
     setOrders(ord);
     setProducts(pr);
     setDistributors(ds);
+    setSettlements(st);
+    setRefunds(rf);
     setCustomers(cs);
     if (!newItemDist && ds.length > 0) setNewItemDist(String(ds[0].id));
     setAlerts(al.alerts);
@@ -296,6 +338,29 @@ export default function AdminPage() {
     await loadAll();
   };
 
+  const handleDeleteUser = async (userId: number, label: string) => {
+    if (!token) return;
+    if (!window.confirm(
+      `Delete ${label}'s account? Login and personal profile data will be removed. Historical orders and payouts will be kept. Accounts with open orders must be completed or cancelled first. This cannot be undone.`
+    )) return;
+
+    try {
+      await apiFetch(`/api/admin/users/${userId}`, { method: "DELETE" }, token);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to delete this account.");
+      return;
+    }
+
+    setStatusMsg("Account deleted. Historical orders and payouts were retained.");
+    try {
+      await loadAll();
+    } catch (error) {
+      window.alert(
+        `Account deleted, but the account list could not refresh: ${error instanceof Error ? error.message : "Unknown error"}`
+      );
+    }
+  };
+
   const handleRowImageUpload = async (p: AdminProduct, file: File) => {
     if (file.type.startsWith("image/")) {
       setStudioTarget({ file, product: p });
@@ -358,21 +423,63 @@ export default function AdminPage() {
     await loadAll();
   };
 
-  const handlePayDistributor = async (d: AdminDistributor) => {
-    if (!token || d.pending_balance <= 0) return;
-    await apiFetch(
-      "/api/admin/payouts",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          distributor_id: d.id,
-          amount: d.pending_balance,
-          reference_note: `Settlement for ${d.internal_partner_name}`,
-        }),
-      },
-      token
-    );
-    setStatusMsg(`Paid ₹${d.pending_balance} to ${d.name}`);
+  const handleGenerateSettlements = async () => {
+    if (!token) return;
+    const business_date = window.prompt("Business date to settle (YYYY-MM-DD):", new Date().toISOString().slice(0, 10));
+    if (!business_date) return;
+    const result = await apiFetch<{ batches: SettlementBatch[] }>("/api/admin/settlements/generate", {
+      method: "POST", body: JSON.stringify({ business_date }),
+    }, token);
+    setStatusMsg(`Generated ${result.batches.length} settlement batch(es) for ${business_date}`);
+    await loadAll();
+  };
+
+  const handleApproveSettlement = async (batch: SettlementBatch) => {
+    if (!token) return;
+    const approval_reference = window.prompt(`Approve ₹${batch.net_payable} for ${batch.internal_partner_name || batch.distributor_name}. Enter approval reference:`)?.trim();
+    if (!approval_reference) return;
+    const adjustmentInput = window.prompt("Approved positive adjustment in ₹ (blank for 0):", "0");
+    if (adjustmentInput === null) return;
+    const deductionInput = window.prompt("Approved deduction in ₹ (blank for 0):", "0");
+    if (deductionInput === null) return;
+    const approved_adjustments = Number(adjustmentInput || 0);
+    const deductions = Number(deductionInput || 0);
+    if (!Number.isFinite(approved_adjustments) || !Number.isFinite(deductions) || approved_adjustments < 0 || deductions < 0) return;
+    await apiFetch(`/api/admin/settlements/${batch.id}/approve`, { method: "PATCH", body: JSON.stringify({ approval_reference, approved_adjustments, deductions }) }, token);
+    setStatusMsg(`Settlement #${batch.id} approved`);
+    await loadAll();
+  };
+
+  const handlePaySettlement = async (batch: SettlementBatch) => {
+    if (!token) return;
+    const payout_reference = window.prompt(`After sending ₹${batch.net_payable} to ${batch.internal_partner_name || batch.distributor_name}, enter the bank transaction reference:`)?.trim();
+    if (!payout_reference) return;
+    await apiFetch(`/api/admin/settlements/${batch.id}/pay`, { method: "POST", body: JSON.stringify({ payout_reference }) }, token);
+    setStatusMsg(`Settlement #${batch.id} payout recorded`);
+    await loadAll();
+  };
+
+  const handleDownloadSettlement = (batch: SettlementBatch) => {
+    const rows = [
+      ["Order item", "Order", "Product", "Product value", "15% commission", "85% share", "Porter reimbursement"],
+      ...batch.items.map((item) => [item.order_item_id, item.order_id, item.product_name, item.product_value, item.commission_amount, item.distributor_share, item.delivery_reimbursement]),
+    ];
+    const csv = rows.map((row) => row.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `buymecart-settlement-${batch.id}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCompleteRefund = async (refund: RefundRecord) => {
+    if (!token) return;
+    const manual_reference = window.prompt(`If you refunded manually, enter the bank reference for order #${refund.order_id}. Leave blank to use the gateway refund API:`)?.trim();
+    if (!refund.gateway_order_id && !manual_reference) return;
+    if (!window.confirm(`Complete ₹${refund.amount} refund for order #${refund.order_id}?`)) return;
+    await apiFetch(`/api/admin/refunds/${refund.id}/complete`, { method: "POST", body: JSON.stringify({ manual_reference }) }, token);
+    setStatusMsg(`Refund #${refund.id} completed`);
     await loadAll();
   };
 
@@ -386,15 +493,41 @@ export default function AdminPage() {
       setLoginErr(null);
       setLoginBusy(true);
       try {
-        const res = await apiFetch<{ access_token: string; user: any }>("/api/auth/login", {
+        const res = await apiFetch<{
+          access_token?: string;
+          user?: UserProfile;
+          role?: string;
+          two_factor_setup_required?: boolean;
+          setup_token?: string;
+          secret?: string;
+          otpauth_url?: string;
+          two_factor_required?: boolean;
+          challenge_token?: string;
+        }>("/api/auth/login", {
           method: "POST",
           body: JSON.stringify({
             email: loginEmail,
             password: loginPass,
-            captcha_token: adminCapToken,
-            captcha_answer: adminCapAnswer,
           }),
         });
+        if (res.role && res.role !== "admin") {
+          setLoginErr("This portal is restricted to Admin accounts.");
+          return;
+        }
+        if (res.two_factor_setup_required && res.setup_token && res.secret) {
+          setTwoFactorChallenge({
+            stage: "setup",
+            token: res.setup_token,
+            secret: res.secret,
+            otpauthUrl: res.otpauth_url,
+          });
+          return;
+        }
+        if (res.two_factor_required && res.challenge_token) {
+          setTwoFactorChallenge({ stage: "verify", token: res.challenge_token });
+          return;
+        }
+        if (!res.access_token || !res.user) throw new Error("Login response was incomplete");
         if (res.user.role !== "admin") {
           setLoginErr("This portal is restricted to Admin accounts.");
           return;
@@ -402,7 +535,26 @@ export default function AdminPage() {
         setSession(res.access_token, res.user);
       } catch (err) {
         setLoginErr(err instanceof Error ? err.message : "Login failed");
-        setAdminCapRefresh((n) => n + 1);
+      } finally {
+        setLoginBusy(false);
+      }
+    };
+
+    const submitTwoFactor = async (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      if (!twoFactorChallenge) return;
+      setLoginErr(null);
+      setLoginBusy(true);
+      try {
+        const res = await apiFetch<{ access_token: string; user: UserProfile }>(
+          "/api/auth/2fa/verify",
+          { method: "POST", body: JSON.stringify({ code: twoFactorCode }) },
+          twoFactorChallenge.token
+        );
+        if (res.user.role !== "admin") throw new Error("This portal is restricted to Admin accounts.");
+        setSession(res.access_token, res.user);
+      } catch (err) {
+        setLoginErr(err instanceof Error ? err.message : "Two-factor verification failed");
       } finally {
         setLoginBusy(false);
       }
@@ -417,14 +569,28 @@ export default function AdminPage() {
             <p className="text-xs text-blue-200/80">Sign in to manage catalog, rate cards, orders &amp; payouts</p>
           </div>
           {loginErr && <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">{loginErr}</div>}
+          {twoFactorChallenge ? (
+            <TwoFactorPrompt
+              challenge={twoFactorChallenge}
+              code={twoFactorCode}
+              busy={loginBusy}
+              onCodeChange={setTwoFactorCode}
+              onSubmit={submitTwoFactor}
+              onCancel={() => {
+                setTwoFactorChallenge(null);
+                setTwoFactorCode("");
+                setLoginErr(null);
+              }}
+            />
+          ) : (
           <form onSubmit={submitAdminLogin} className="space-y-3">
             <input type="email" required value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} placeholder="Admin Email" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-600" />
             <input type="password" required value={loginPass} onChange={(e) => setLoginPass(e.target.value)} placeholder="Password" className="w-full rounded-2xl border border-slate-200 bg-white text-slate-900 px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-600" />
-            <CaptchaBox refreshSignal={adminCapRefresh} onChange={(t, a) => { setAdminCapToken(t); setAdminCapAnswer(a); }} />
             <button type="submit" disabled={loginBusy} className="w-full rounded-2xl bg-gradient-to-r from-blue-600 to-blue-700 py-3 text-sm font-extrabold text-white shadow-lg">
               {loginBusy ? "Signing in..." : "Login to Admin Central"}
             </button>
           </form>
+          )}
         </div>
       </div>
     );
@@ -447,7 +613,8 @@ export default function AdminPage() {
     { id: "overview", label: "Dashboard", icon: LayoutDashboard },
     { id: "catalog", label: "Products & Rate Card", icon: Package },
     { id: "orders", label: "Orders & Payments", icon: ShoppingBag, badge: orders.length },
-    { id: "distributors", label: "Distributors & Payouts", icon: Users, badge: distributors.length },
+    { id: "distributors", label: "Distributors", icon: Users, badge: distributors.length },
+    { id: "settlements", label: "Daily Settlements", icon: Wallet, badge: settlements.filter((b) => b.status !== "PAID").length },
     { id: "settings", label: "Email & Gateway Setup", icon: Wallet },
   ];
 
@@ -644,7 +811,7 @@ export default function AdminPage() {
                   <div className="rounded-2xl border border-white bg-[#17315e]/85 text-white p-4 shadow-sm">
                     <div className="text-xs font-semibold text-blue-200/80">Total Sales</div>
                     <div className="mt-1 text-2xl font-extrabold text-white">₹{overview?.total_revenue ?? 0}</div>
-                    <div className="mt-1 text-[11px] font-bold text-emerald-600">↑ Online + COD</div>
+                    <div className="mt-1 text-[11px] font-bold text-emerald-600">Online payments</div>
                   </div>
                 </div>
               </section>
@@ -840,6 +1007,7 @@ export default function AdminPage() {
           {tab === "orders" && (
             <section className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 text-white p-5 shadow-xl backdrop-blur-2xl space-y-4">
               <h2 className="text-base font-extrabold text-white">All Orders &amp; Payments ({orders.length})</h2>
+              <p className="text-xs text-blue-200">Confirm online payments only after they appear in the BuyMeCart payment account. Only paid orders can be fulfilled.</p>
               <div className="space-y-3">
                 {orders.map((o) => (
                   <div key={o.id} className="rounded-2xl border border-slate-200 bg-[#17315e]/90 text-white p-4 text-xs space-y-2">
@@ -855,6 +1023,21 @@ export default function AdminPage() {
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="rounded-full bg-blue-100 px-2.5 py-0.5 font-bold text-blue-900">{o.payment_method} · {o.payment_status}</span>
+                        {o.payment_method === "ONLINE" && o.payment_status === "PAYMENT_PENDING" && (
+                          <button
+                            onClick={async () => {
+                              if (!token || !window.confirm(`Confirm payment for order #${o.id} only after verifying the credit in your payment account?`)) return;
+                              const paymentReference = window.prompt("Enter the gateway or bank transaction reference:")?.trim();
+                              if (!paymentReference) return;
+                              await apiFetch(`/api/admin/orders/${o.id}/payment`, { method: "PATCH", body: JSON.stringify({ payment_reference: paymentReference }) }, token);
+                              setStatusMsg(`Payment confirmed for order #${o.id}`);
+                              loadAll();
+                            }}
+                            className="rounded-full bg-emerald-600 px-2.5 py-1 font-bold text-white"
+                          >
+                            Confirm received payment
+                          </button>
+                        )}
                         <select
                           value={o.order_status}
                           onChange={async (e) => {
@@ -865,11 +1048,11 @@ export default function AdminPage() {
                           }}
                           className="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-bold text-slate-900"
                         >
-                          {["PLACED", "PACKED", "DISPATCHED", "DELIVERED", "CANCELLED"].map((st) => (
+                          {["PLACED", ...(o.payment_status === "PAID" ? ["PACKED", "DISPATCHED", "DELIVERED"] : []), "CANCELLED"].map((st) => (
                             <option key={st} value={st}>{st}</option>
                           ))}
                         </select>
-                        <span className="text-sm font-extrabold text-orange-300">₹{o.total_amount}</span>
+                        <span className="text-sm font-extrabold text-orange-300">₹{o.total_amount} (tax ₹{o.tax_amount} + delivery ₹{o.delivery_fee})</span>
                       </div>
                     </div>
                     {o.shipping_address && (
@@ -879,9 +1062,19 @@ export default function AdminPage() {
                       </div>
                     )}
                     <div className="flex flex-wrap gap-2">
-                      {o.items.map((it, idx) => (
+                          {o.items.map((it, idx) => (
                         <span key={idx} className="rounded-lg border border-blue-300/25 bg-[#0d1d3a] px-2.5 py-1 font-semibold text-blue-100">
                           {it.product_name} ({it.unit_label}) × {it.quantity} — {it.fulfillment_status}
+                          {it.porter_booking_reference && ` · Porter ${it.porter_booking_reference}`}
+                          {it.porter_actual_fare !== undefined && ` · fare ₹${it.porter_actual_fare}`}
+                          {it.fulfillment_status === "DELIVERED" && !it.porter_cost_verified && (
+                            <button onClick={async () => {
+                              if (!token || !window.confirm(`Verify Porter booking, fare, and delivery proof for order #${o.id}?`)) return;
+                              await apiFetch(`/api/admin/order-items/${it.order_item_id}/porter-verify`, { method: "PATCH", body: JSON.stringify({ verified: true, approval_reference: `Admin ${user?.id}` }) }, token);
+                              await loadAll();
+                            }} className="ml-2 rounded bg-amber-500 px-2 py-1 text-[10px] font-bold text-white">Verify Porter expense</button>
+                          )}
+                          {it.porter_cost_verified && <span className="ml-2 text-emerald-300">Expense verified</span>}
                         </span>
                       ))}
                     </div>
@@ -1060,44 +1253,52 @@ export default function AdminPage() {
                       <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#17315e]/85 text-white px-4 py-3 text-xs shadow-sm">
                         <div>
                           <div className="font-bold text-white">
-                            {d.name} <span className="text-orange-300">({d.internal_partner_name})</span>
+                            {d.deleted_at ? "Deleted Account" : d.name}
+                            {!d.deleted_at && d.internal_partner_name && (
+                              <span className="text-orange-300"> ({d.internal_partner_name})</span>
+                            )}
                           </div>
                           <div className="text-blue-200 text-[11px]">
-                            {d.email}
-                            {d.phone && (
+                            {d.deleted_at ? "Personal details removed" : d.email}
+                            {!d.deleted_at && d.phone && (
                               <a href={`tel:${d.phone}`} className="ml-2 font-bold text-orange-300 hover:underline">
                                 · {d.phone}
                               </a>
                             )}
                           </div>
                           <div className="text-blue-100 text-[11px] mt-0.5">
-                            Earned: ₹{d.total_earned} · Paid: ₹{d.total_paid} · Pending: ₹{d.pending_balance}
+                            Settled earnings: ₹{d.total_earned} · Paid: ₹{d.total_paid} · Approved due: ₹{d.pending_balance} · Under review: ₹{d.pending_review ?? 0}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => handleToggleUserStatus(d.id, d.is_active ?? true, d.name)}
-                            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${(d.is_active ?? true) ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}`}
-                          >
-                            {(d.is_active ?? true) ? "Active" : "Disabled"}
-                          </button>
-                          <button
-                            onClick={async () => {
-                              if (!token) return;
-                              await apiFetch("/api/ratings/user", { method: "POST", body: JSON.stringify({ target_user_id: d.id, rating: 5, comment: "Reliable partner" }) }, token);
-                              setStatusMsg(`Rated ${d.name} 5★`);
-                            }}
-                            className="rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-white shadow"
-                          >
-                            Rate 5★
-                          </button>
-                          <button
-                            disabled={d.pending_balance <= 0}
-                            onClick={() => handlePayDistributor(d)}
-                            className="flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow disabled:opacity-40"
-                          >
-                            <Wallet className="h-3.5 w-3.5" /> Pay ₹{d.pending_balance}
-                          </button>
+                          {d.deleted_at ? (
+                            <span className="rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-300">Deleted</span>
+                          ) : (
+                            <>
+                              <button
+                                onClick={() => handleToggleUserStatus(d.id, d.is_active ?? true, d.name)}
+                                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${(d.is_active ?? true) ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}`}
+                              >
+                                {(d.is_active ?? true) ? "Active" : "Disabled"}
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  if (!token) return;
+                                  await apiFetch("/api/ratings/user", { method: "POST", body: JSON.stringify({ target_user_id: d.id, rating: 5, comment: "Reliable partner" }) }, token);
+                                  setStatusMsg(`Rated ${d.name} 5★`);
+                                }}
+                                className="rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-white shadow"
+                              >
+                                Rate 5★
+                              </button>
+                              <button
+                                onClick={() => handleDeleteUser(d.id, d.name)}
+                                className="flex items-center gap-1 rounded-xl bg-rose-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1119,30 +1320,45 @@ export default function AdminPage() {
                         <th className="py-2 pr-3">Total Spent</th>
                         <th className="py-2 pr-3">Verified</th>
                         <th className="py-2">Status</th>
+                        <th className="py-2">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10">
                       {customers.map((c) => (
                         <tr key={c.id}>
-                          <td className="py-2.5 pr-3 font-bold text-white">{c.name}</td>
+                          <td className="py-2.5 pr-3 font-bold text-white">{c.deleted_at ? "Deleted Account" : c.name}</td>
                           <td className="py-2.5 pr-3 text-blue-200">
-                            <div>{c.email}</div>
-                            {c.phone && <div className="text-[11px] text-orange-300">{c.phone}</div>}
+                            <div>{c.deleted_at ? "Personal details removed" : c.email}</div>
+                            {!c.deleted_at && c.phone && <div className="text-[11px] text-orange-300">{c.phone}</div>}
                           </td>
                           <td className="py-2.5 pr-3 font-bold">{c.order_count}</td>
                           <td className="py-2.5 pr-3 font-bold text-emerald-300">₹{c.total_spent}</td>
                           <td className="py-2.5 pr-3">
                             <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${c.is_verified ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
-                              {c.is_verified ? "Verified" : "Pending"}
+                              {c.deleted_at ? "Removed" : c.is_verified ? "Verified" : "Pending"}
                             </span>
                           </td>
                           <td className="py-2.5">
-                            <button
-                              onClick={() => handleToggleUserStatus(c.id, c.is_active, c.name)}
-                              className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${c.is_active ? "bg-blue-500/25 text-blue-200" : "bg-rose-500/25 text-rose-200"}`}
-                            >
-                              {c.is_active ? "Active" : "Disabled"}
-                            </button>
+                            {c.deleted_at ? (
+                              <span className="rounded-full bg-rose-500/25 px-2.5 py-1 text-[10px] font-bold text-rose-200">Deleted</span>
+                            ) : (
+                              <button
+                                onClick={() => handleToggleUserStatus(c.id, c.is_active, c.name)}
+                                className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${c.is_active ? "bg-blue-500/25 text-blue-200" : "bg-rose-500/25 text-rose-200"}`}
+                              >
+                                {c.is_active ? "Active" : "Disabled"}
+                              </button>
+                            )}
+                          </td>
+                          <td className="py-2.5">
+                            {!c.deleted_at && (
+                              <button
+                                onClick={() => handleDeleteUser(c.id, c.name)}
+                                className="flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[10px] font-bold text-white shadow"
+                              >
+                                <Trash2 className="h-3 w-3" /> Delete
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -1153,11 +1369,59 @@ export default function AdminPage() {
             </div>
           )}
 
+          {tab === "settlements" && (
+            <section className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 p-5 text-white shadow-xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-extrabold">Daily Distributor Settlements</h2>
+                  <p className="mt-1 text-xs text-blue-200">Batches include paid, delivered orders with admin-verified Porter receipts.</p>
+                </div>
+                <button onClick={handleGenerateSettlements} className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white">Generate daily batches</button>
+              </div>
+              {settlements.length === 0 ? (
+                <p className="rounded-xl bg-[#17315e] p-4 text-xs text-blue-100">No settlement batches yet.</p>
+              ) : settlements.map((batch) => (
+                <article key={batch.id} className="space-y-3 rounded-2xl border border-white/10 bg-[#17315e] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="font-bold">#{batch.id} · {batch.internal_partner_name || batch.distributor_name} · {batch.business_date}</div>
+                      <div className="mt-1 text-xs text-blue-100">Products ₹{batch.product_value.toFixed(2)} · Commission ₹{batch.commission_amount.toFixed(2)} · Porter reimbursement ₹{batch.delivery_reimbursement.toFixed(2)} · Adjustment ₹{batch.approved_adjustments.toFixed(2)} · Deductions ₹{batch.deductions.toFixed(2)}</div>
+                      <div className="mt-1 text-sm font-extrabold text-emerald-300">Net payable ₹{batch.net_payable.toFixed(2)} · {batch.status}</div>
+                      {(batch.approval_reference || batch.payout_reference) && <div className="mt-1 text-[11px] text-blue-200">Approval: {batch.approval_reference || "—"} · Payout: {batch.payout_reference || "—"}</div>}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button onClick={() => handleDownloadSettlement(batch)} className="rounded-lg bg-white/10 px-3 py-2 text-[11px] font-bold">Download statement</button>
+                      {batch.status === "PENDING_APPROVAL" && <button onClick={() => handleApproveSettlement(batch)} className="rounded-lg bg-amber-500 px-3 py-2 text-[11px] font-bold">Approve batch</button>}
+                      {batch.status === "APPROVED" && <button onClick={() => handlePaySettlement(batch)} className="rounded-lg bg-emerald-600 px-3 py-2 text-[11px] font-bold">Record payout</button>}
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="text-blue-200"><tr><th className="p-2">Order / item</th><th className="p-2">Sale</th><th className="p-2">15% commission</th><th className="p-2">85% share</th><th className="p-2">Porter refund</th></tr></thead>
+                      <tbody>{batch.items.map((item) => <tr key={item.order_item_id} className="border-t border-white/10"><td className="p-2">#{item.order_id} · {item.product_name}</td><td className="p-2">₹{item.product_value.toFixed(2)}</td><td className="p-2">₹{item.commission_amount.toFixed(2)}</td><td className="p-2">₹{item.distributor_share.toFixed(2)}</td><td className="p-2">₹{item.delivery_reimbursement.toFixed(2)}</td></tr>)}</tbody>
+                    </table>
+                  </div>
+                </article>
+              ))}
+              <div className="border-t border-white/10 pt-4">
+                <h3 className="mb-3 text-sm font-extrabold">Refunds &amp; Reversals</h3>
+                <div className="space-y-2">
+                  {refunds.length === 0 ? <p className="text-xs text-blue-200">No refund requests.</p> : refunds.map((refund) => (
+                    <div key={refund.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#17315e] p-3 text-xs">
+                      <span>Order #{refund.order_id} · {refund.customer_name} · ₹{refund.amount} · {refund.reason} · {refund.status}{refund.gateway_reference ? ` · ${refund.gateway_reference}` : ""}</span>
+                      {refund.status === "PENDING" && <button onClick={() => handleCompleteRefund(refund)} className="rounded-lg bg-rose-600 px-3 py-2 font-bold">Complete refund</button>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+
           {tab === "settings" && (
             <section className="rounded-3xl border border-orange-300/25 bg-[#10254b]/85 p-6 text-white shadow-xl backdrop-blur-2xl space-y-5">
               <div>
                 <h2 className="text-base font-extrabold">Email (SMTP) &amp; Payment Gateway Configuration</h2>
-                <p className="text-xs text-blue-200">Configure live email OTP/alerts &amp; checkout payment gateway details.</p>
+                <p className="text-xs text-blue-200">Configure password-reset email delivery &amp; checkout payment gateway details.</p>
               </div>
               <form
                 onSubmit={async (e) => {
@@ -1169,16 +1433,17 @@ export default function AdminPage() {
                 className="grid gap-4 md:grid-cols-2"
               >
                 <div className="space-y-3 rounded-2xl border border-white/15 bg-white/10 p-4">
-                  <div className="text-xs font-extrabold text-orange-300 uppercase">Email &amp; SMS OTP Delivery</div>
-                  <input value={settingsForm.pg_resend_api_key || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_resend_api_key: e.target.value })} placeholder="Resend API Key (re_...) for Email OTP" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <div className="text-xs font-extrabold text-orange-300 uppercase">Password Reset Email</div>
+                  <input value={settingsForm.pg_resend_api_key || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_resend_api_key: e.target.value })} placeholder="Resend API Key (re_...) for password reset links" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                   <input value={settingsForm.pg_from_email || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_from_email: e.target.value })} placeholder="Sender Email (e.g. BuyMeCart <onboarding@resend.dev>)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
-                  <input value={settingsForm.pg_fast2sms_key || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_fast2sms_key: e.target.value })} placeholder="Fast2SMS API Key for Mobile SMS OTP" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                   <input value={settingsForm.smtp_host || ""} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_host: e.target.value })} placeholder="SMTP Host (optional reference)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                   <input value={settingsForm.smtp_user || ""} onChange={(e) => setSettingsForm({ ...settingsForm, smtp_user: e.target.value })} placeholder="SMTP Email User" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                 </div>
                 <div className="space-y-3 rounded-2xl border border-white/15 bg-white/10 p-4">
                   <div className="text-xs font-extrabold text-orange-300 uppercase">Payment Gateway Setup</div>
                   <input value={settingsForm.pg_provider} onChange={(e) => setSettingsForm({ ...settingsForm, pg_provider: e.target.value })} placeholder="Provider (Razorpay / Stripe / UPI)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input type="number" min="0" step="0.01" value={settingsForm.pg_delivery_fee || "55"} onChange={(e) => setSettingsForm({ ...settingsForm, pg_delivery_fee: e.target.value })} placeholder="Admin-configured delivery fee (₹)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  <input type="number" min="0" max="100" step="0.01" value={settingsForm.pg_tax_rate || "0"} onChange={(e) => setSettingsForm({ ...settingsForm, pg_tax_rate: e.target.value })} placeholder="Configurable tax rate (%)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                   <select value={settingsForm.pg_mode} onChange={(e) => setSettingsForm({ ...settingsForm, pg_mode: e.target.value })} className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900">
                     <option value="TEST">TEST Mode</option>
                     <option value="LIVE">LIVE Mode</option>
@@ -1194,6 +1459,19 @@ export default function AdminPage() {
                   <input value={settingsForm.pg_gateway_url || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_gateway_url: e.target.value })} placeholder="Bank Payment Portal URL (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                   <input value={settingsForm.pg_google_client_id || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_google_client_id: e.target.value })} placeholder="Google OAuth Client ID (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                   <input value={settingsForm.pg_microsoft_client_id || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_microsoft_client_id: e.target.value })} placeholder="Microsoft OAuth Client ID (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                </div>
+                <div className="md:col-span-2 space-y-3 rounded-2xl border border-white/15 bg-white/10 p-4">
+                  <div className="text-xs font-extrabold text-orange-300 uppercase">Autonomous AI Support Bot (LLM Mind)</div>
+                  <div className="grid gap-3 md:grid-cols-3">
+                    <select value={settingsForm.pg_ai_provider || "gemini"} onChange={(e) => setSettingsForm({ ...settingsForm, pg_ai_provider: e.target.value })} className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900">
+                      <option value="gemini">Google Gemini (gemini-2.5-flash / pro)</option>
+                      <option value="openai">OpenAI (gpt-4.1 / gpt-4o)</option>
+                      <option value="anthropic">Anthropic Claude (claude-sonnet-4)</option>
+                    </select>
+                    <input value={settingsForm.pg_ai_model || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_ai_model: e.target.value })} placeholder="Model ID (e.g. gemini-2.5-flash, gpt-4.1)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                    <input type="password" value={settingsForm.pg_ai_api_key || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_ai_api_key: e.target.value })} placeholder="LLM API Key (optional, falls back to Local Mind)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
+                  </div>
+                  <input value={settingsForm.pg_ai_persona || ""} onChange={(e) => setSettingsForm({ ...settingsForm, pg_ai_persona: e.target.value })} placeholder="Custom AI Persona / Instructions (optional)" className="w-full rounded-xl bg-white px-3 py-2 text-xs text-slate-900" />
                 </div>
                 <div className="md:col-span-2">
                   <button className="rounded-xl bg-gradient-to-r from-orange-500 to-amber-600 px-6 py-2.5 text-xs font-extrabold text-white shadow-lg">

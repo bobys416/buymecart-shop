@@ -2,10 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { KeyRound, ShieldCheck, UserCheck, UserPlus } from "lucide-react";
+import { KeyRound, UserPlus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { UserProfile, useApp } from "@/context/AppContext";
-import { CaptchaBox } from "@/components/CaptchaBox";
 
 declare global {
   interface Window {
@@ -63,21 +62,14 @@ export default function AuthPage() {
   const router = useRouter();
   const { setSession } = useApp();
 
-  const [mode, setMode] = useState<"login" | "register" | "verify" | "forgot" | "reset">("login");
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
-  const [verifyCode, setVerifyCode] = useState("");
-  const [otpSeconds, setOtpSeconds] = useState(180);
-
   const [resetIdentifier, setResetIdentifier] = useState("");
-  const [resetOtp, setResetOtp] = useState("");
+  const [resetToken, setResetToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
-
-  const [captchaToken, setCaptchaToken] = useState("");
-  const [captchaAnswer, setCaptchaAnswer] = useState("");
-  const [captchaRefresh, setCaptchaRefresh] = useState(0);
 
   const [googleClientId, setGoogleClientId] = useState<string | null>(null);
   const [msClientId, setMsClientId] = useState<string | null>(null);
@@ -95,21 +87,59 @@ export default function AuthPage() {
       })
       .catch(() => {});
 
-    // Handle Microsoft OAuth implicit redirect hash (#access_token=...)
-    if (typeof window !== "undefined" && window.location.hash.includes("access_token=")) {
-      const params = new URLSearchParams(window.location.hash.slice(1));
-      const msToken = params.get("access_token");
-      if (msToken) {
+    if (typeof window !== "undefined") {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "");
+      const passwordResetToken = searchParams.get("reset_token");
+      if (passwordResetToken) {
+        setResetToken(passwordResetToken);
+        setMode("reset");
         window.history.replaceState(null, "", window.location.pathname);
+        return;
+      }
+      const oauthError =
+        searchParams.get("error_description") ||
+        searchParams.get("error") ||
+        hashParams.get("error_description") ||
+        hashParams.get("error");
+      if (oauthError) {
+        window.history.replaceState(null, "", window.location.pathname);
+        setError(`Sign-in error: ${oauthError}`);
+        return;
+      }
+
+      const msCode = searchParams.get("code");
+      const msAccessToken = hashParams.get("access_token");
+      if (msCode) {
+        const verifier = sessionStorage.getItem("ms_pkce_verifier") || "";
+        const redirectUri = sessionStorage.getItem("ms_redirect_uri") || `${window.location.origin}${window.location.pathname}`;
+        sessionStorage.removeItem("ms_pkce_verifier");
+        sessionStorage.removeItem("ms_redirect_uri");
+        window.history.replaceState(null, "", window.location.pathname);
+        setLoading(true);
         apiFetch<{ access_token: string; user: UserProfile }>("/api/auth/microsoft", {
           method: "POST",
-          body: JSON.stringify({ access_token: msToken }),
+          body: JSON.stringify({ code: msCode, code_verifier: verifier, redirect_uri: redirectUri }),
         })
           .then((res) => {
             setSession(res.access_token, res.user);
             router.push("/");
           })
-          .catch((e) => setError(e instanceof Error ? e.message : "Microsoft sign-in failed"));
+          .catch((e) => setError(e instanceof Error ? e.message : "Microsoft sign-in failed"))
+          .finally(() => setLoading(false));
+      } else if (msAccessToken) {
+        window.history.replaceState(null, "", window.location.pathname);
+        setLoading(true);
+        apiFetch<{ access_token: string; user: UserProfile }>("/api/auth/microsoft", {
+          method: "POST",
+          body: JSON.stringify({ access_token: msAccessToken }),
+        })
+          .then((res) => {
+            setSession(res.access_token, res.user);
+            router.push("/");
+          })
+          .catch((e) => setError(e instanceof Error ? e.message : "Microsoft sign-in failed"))
+          .finally(() => setLoading(false));
       }
     }
   }, [router, setSession]);
@@ -151,23 +181,32 @@ export default function AuthPage() {
     }
   }, [googleClientId, mode, router, setSession]);
 
-  useEffect(() => {
-    if (mode !== "verify" && mode !== "reset") return;
-    const t = setInterval(() => {
-      setOtpSeconds((s) => (s > 0 ? s - 1 : 0));
-    }, 1000);
-    return () => clearInterval(t);
-  }, [mode]);
-
-  const fmtTimer = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
-
-  const handleMicrosoftLogin = () => {
+  const handleMicrosoftLogin = async () => {
     if (!msClientId) {
       setError("Add Microsoft Client ID in Admin Settings to activate Microsoft Sign-In.");
       return;
     }
-    const redirectUri = encodeURIComponent(window.location.origin + "/auth");
-    const authUrl = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${encodeURIComponent(msClientId)}&response_type=token&redirect_uri=${redirectUri}&scope=User.Read`;
+    const rnd = crypto.getRandomValues(new Uint8Array(32));
+    const toBase64Url = (bytes: Uint8Array) =>
+      btoa(String.fromCharCode(...bytes))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+    const verifier = toBase64Url(rnd);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    const challenge = toBase64Url(new Uint8Array(digest));
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    sessionStorage.setItem("ms_pkce_verifier", verifier);
+    sessionStorage.setItem("ms_redirect_uri", redirectUri);
+    const authUrl =
+      `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` +
+      `?client_id=${encodeURIComponent(msClientId)}` +
+      `&response_type=code` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&scope=${encodeURIComponent("openid profile email User.Read")}` +
+      `&code_challenge=${encodeURIComponent(challenge)}` +
+      `&code_challenge_method=S256` +
+      `&prompt=select_account`;
     window.location.href = authUrl;
   };
 
@@ -177,22 +216,36 @@ export default function AuthPage() {
     setInfoMsg(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ access_token: string; user: UserProfile }>("/api/auth/login", {
+      const res = await apiFetch<{
+        access_token?: string;
+        user?: UserProfile;
+        role?: UserProfile["role"];
+        two_factor_setup_required?: boolean;
+        two_factor_required?: boolean;
+      }>("/api/auth/login", {
         method: "POST",
         body: JSON.stringify({
           email,
           password,
-          captcha_token: captchaToken,
-          captcha_answer: captchaAnswer,
         }),
       });
+      if (res.two_factor_setup_required || res.two_factor_required) {
+        if (res.role === "admin") {
+          setError("Admin accounts must sign in through the admin portal.");
+        } else if (res.role === "distributor") {
+          setError("Distributor accounts must sign in through the distributor portal.");
+        } else {
+          setError("Customer accounts do not require two-factor authentication. Please try signing in again.");
+        }
+        return;
+      }
+      if (!res.access_token || !res.user) throw new Error("Login response was incomplete");
       setSession(res.access_token, res.user);
       if (res.user.role === "admin") router.push("/admin");
       else if (res.user.role === "distributor") router.push("/distributor");
       else router.push("/");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
-      setCaptchaRefresh((n) => n + 1);
     } finally {
       setLoading(false);
     }
@@ -204,7 +257,7 @@ export default function AuthPage() {
     setInfoMsg(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ message: string; expires_in: number }>("/api/auth/register", {
+      const res = await apiFetch<{ message: string; access_token?: string; user?: UserProfile }>("/api/auth/register", {
         method: "POST",
         body: JSON.stringify({
           name,
@@ -212,34 +265,17 @@ export default function AuthPage() {
           phone: phone || null,
           password,
           role: "customer",
-          captcha_token: captchaToken,
-          captcha_answer: captchaAnswer,
         }),
       });
-      setOtpSeconds(res.expires_in || 180);
-      setInfoMsg(res.message);
-      setMode("verify");
+      if (res.access_token && res.user) {
+        setSession(res.access_token, res.user);
+        router.push("/");
+      } else {
+        setMode("login");
+        setInfoMsg(res.message);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed");
-      setCaptchaRefresh((n) => n + 1);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerify = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await apiFetch<{ access_token: string; user: UserProfile }>("/api/auth/verify", {
-        method: "POST",
-        body: JSON.stringify({ email, code: verifyCode }),
-      });
-      setSession(res.access_token, res.user);
-      router.push("/");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Verification failed");
     } finally {
       setLoading(false);
     }
@@ -248,22 +284,18 @@ export default function AuthPage() {
   const handleForgot = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfoMsg(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ message: string; expires_in: number }>("/api/auth/forgot-password", {
+      const res = await apiFetch<{ message: string }>("/api/auth/forgot-password", {
         method: "POST",
         body: JSON.stringify({
-          identifier: resetIdentifier,
-          captcha_token: captchaToken,
-          captcha_answer: captchaAnswer,
+          email: resetIdentifier,
         }),
       });
-      setOtpSeconds(res.expires_in || 180);
       setInfoMsg(res.message);
-      setMode("reset");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed");
-      setCaptchaRefresh((n) => n + 1);
     } finally {
       setLoading(false);
     }
@@ -277,14 +309,15 @@ export default function AuthPage() {
       const res = await apiFetch<{ message: string }>("/api/auth/reset-password", {
         method: "POST",
         body: JSON.stringify({
-          identifier: resetIdentifier,
-          code: resetOtp,
+          token: resetToken,
           new_password: newPassword,
         }),
       });
       setInfoMsg(res.message);
       setMode("login");
-      setCaptchaRefresh((n) => n + 1);
+      setResetToken("");
+      setNewPassword("");
+      setResetIdentifier("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Password reset failed");
     } finally {
@@ -307,15 +340,10 @@ export default function AuthPage() {
                 ? "Sign in to BuyMeCart"
                 : mode === "register"
                 ? "Create Your Account"
-                : mode === "verify"
-                ? "Verify Registration OTP"
                 : mode === "forgot"
                 ? "Forgot Password"
                 : "Reset Password"}
             </h1>
-            <p className="mt-1 text-xs text-blue-200/80">
-              1-Day Delivery · Gorakhpur &amp; Lucknow
-            </p>
           </div>
 
           {(mode === "login" || mode === "register") && (
@@ -325,7 +353,6 @@ export default function AuthPage() {
                 onClick={() => {
                   setMode("login");
                   setError(null);
-                  setCaptchaRefresh((n) => n + 1);
                 }}
                 className={`rounded-xl py-2 text-xs font-bold transition ${
                   mode === "login" ? "bg-orange-500 text-white shadow" : "text-blue-100"
@@ -338,7 +365,6 @@ export default function AuthPage() {
                 onClick={() => {
                   setMode("register");
                   setError(null);
-                  setCaptchaRefresh((n) => n + 1);
                 }}
                 className={`rounded-xl py-2 text-xs font-bold transition ${
                   mode === "register" ? "bg-orange-500 text-white shadow" : "text-blue-100"
@@ -378,13 +404,6 @@ export default function AuthPage() {
                 className="w-full rounded-xl bg-white px-3 py-2.5 text-sm text-slate-900 outline-none"
                 placeholder="Password"
               />
-              <CaptchaBox
-                refreshSignal={captchaRefresh}
-                onChange={(t, a) => {
-                  setCaptchaToken(t);
-                  setCaptchaAnswer(a);
-                }}
-              />
               <button
                 type="submit"
                 disabled={loading}
@@ -400,7 +419,6 @@ export default function AuthPage() {
                     setMode("forgot");
                     setError(null);
                     setInfoMsg(null);
-                    setCaptchaRefresh((n) => n + 1);
                   }}
                   className="text-xs font-bold text-orange-300 hover:underline"
                 >
@@ -442,13 +460,6 @@ export default function AuthPage() {
                 placeholder="Password (min 6 chars)"
                 className="w-full rounded-xl bg-white px-3 py-2.5 text-sm text-slate-900 outline-none"
               />
-              <CaptchaBox
-                refreshSignal={captchaRefresh}
-                onChange={(t, a) => {
-                  setCaptchaToken(t);
-                  setCaptchaAnswer(a);
-                }}
-              />
               <button
                 type="submit"
                 disabled={loading}
@@ -476,80 +487,22 @@ export default function AuthPage() {
             </div>
           )}
 
-          {mode === "verify" && (
-            <form onSubmit={handleVerify} className="space-y-3">
-              <div className="flex items-center justify-between rounded-xl border border-orange-400/30 bg-orange-500/10 px-3 py-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-bold text-orange-300">
-                  <ShieldCheck className="h-4 w-4" /> OTP Valid For
-                </span>
-                <span className="font-mono font-extrabold text-emerald-300">{fmtTimer(otpSeconds)}</span>
-              </div>
-              <input
-                required
-                value={verifyCode}
-                onChange={(e) => setVerifyCode(e.target.value)}
-                placeholder="Enter 6-digit OTP"
-                className="w-full rounded-xl bg-white px-3 py-2.5 text-center font-mono text-base tracking-widest text-slate-900 outline-none"
-              />
-              <button
-                type="submit"
-                disabled={loading || otpSeconds === 0}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-lg disabled:opacity-50"
-              >
-                <UserCheck className="h-4 w-4" />
-                {loading ? "Verifying..." : "Verify & Continue"}
-              </button>
-              {otpSeconds === 0 ? (
-                <div className="rounded-xl border border-orange-400/35 bg-orange-500/15 p-3 text-center space-y-2">
-                  <div className="text-xs font-bold text-orange-200">
-                    OTP expired (3 minutes complete). Do you want to resend a new OTP?
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setError(null);
-                      const res = await apiFetch<{ message: string; expires_in: number }>("/api/auth/resend-otp", {
-                        method: "POST",
-                        body: JSON.stringify({ email }),
-                      });
-                      setOtpSeconds(res.expires_in || 180);
-                      setInfoMsg(res.message);
-                    }}
-                    className="w-full rounded-xl bg-orange-500 py-2 text-xs font-extrabold text-white shadow hover:bg-orange-600"
-                  >
-                    Yes, Resend OTP
-                  </button>
-                </div>
-              ) : (
-                <div className="text-center text-[11px] text-blue-200/80">
-                  Resend option will appear after 3 minutes ({fmtTimer(otpSeconds)} remaining).
-                </div>
-              )}
-            </form>
-          )}
-
           {mode === "forgot" && (
             <form onSubmit={handleForgot} className="space-y-3">
               <input
+                type="email"
                 required
                 value={resetIdentifier}
                 onChange={(e) => setResetIdentifier(e.target.value)}
-                placeholder="Registered Email or Mobile Number"
+                placeholder="Registered email address"
                 className="w-full rounded-xl bg-white px-3 py-2.5 text-sm text-slate-900 outline-none"
-              />
-              <CaptchaBox
-                refreshSignal={captchaRefresh}
-                onChange={(t, a) => {
-                  setCaptchaToken(t);
-                  setCaptchaAnswer(a);
-                }}
               />
               <button
                 type="submit"
                 disabled={loading}
                 className="w-full rounded-xl bg-orange-500 py-3 text-sm font-extrabold text-white shadow-lg"
               >
-                {loading ? "Sending OTP..." : "Send Reset OTP"}
+                {loading ? "Sending link..." : "Email me a reset link"}
               </button>
               <button
                 type="button"
@@ -563,17 +516,7 @@ export default function AuthPage() {
 
           {mode === "reset" && (
             <form onSubmit={handleResetPassword} className="space-y-3">
-              <div className="flex items-center justify-between rounded-xl border border-orange-400/30 bg-orange-500/10 px-3 py-2 text-xs">
-                <span className="font-bold text-orange-300">Reset OTP Valid For</span>
-                <span className="font-mono font-extrabold text-emerald-300">{fmtTimer(otpSeconds)}</span>
-              </div>
-              <input
-                required
-                value={resetOtp}
-                onChange={(e) => setResetOtp(e.target.value)}
-                placeholder="Enter 6-digit OTP"
-                className="w-full rounded-xl bg-white px-3 py-2.5 text-center font-mono text-base tracking-widest text-slate-900 outline-none"
-              />
+              <p className="text-xs text-blue-100/80">Choose a new password. The reset link is valid for one hour and can only be used once.</p>
               <input
                 type="password"
                 required
@@ -585,37 +528,11 @@ export default function AuthPage() {
               />
               <button
                 type="submit"
-                disabled={loading || otpSeconds === 0}
+                disabled={loading || !resetToken}
                 className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-lg disabled:opacity-50"
               >
-                {loading ? "Resetting..." : "Reset Password & Login"}
+                {loading ? "Resetting..." : "Reset Password"}
               </button>
-              {otpSeconds === 0 ? (
-                <div className="rounded-xl border border-orange-400/35 bg-orange-500/15 p-3 text-center space-y-2">
-                  <div className="text-xs font-bold text-orange-200">
-                    OTP expired (3 minutes complete). Do you want to resend a new OTP?
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setError(null);
-                      const res = await apiFetch<{ message: string; expires_in: number }>("/api/auth/resend-otp", {
-                        method: "POST",
-                        body: JSON.stringify({ email: resetIdentifier }),
-                      });
-                      setOtpSeconds(res.expires_in || 180);
-                      setInfoMsg(res.message);
-                    }}
-                    className="w-full rounded-xl bg-orange-500 py-2 text-xs font-extrabold text-white shadow hover:bg-orange-600"
-                  >
-                    Yes, Resend OTP
-                  </button>
-                </div>
-              ) : (
-                <div className="text-center text-[11px] text-blue-200/80">
-                  Resend option will appear after 3 minutes ({fmtTimer(otpSeconds)} remaining).
-                </div>
-              )}
             </form>
           )}
         </div>
