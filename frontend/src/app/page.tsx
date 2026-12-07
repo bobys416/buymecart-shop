@@ -67,7 +67,7 @@ const FAQS = [
   },
   {
     q: "Where do you deliver and how fast?",
-    a: "We offer 1-day delivery in Gorakhpur and Lucknow with both Cash on Delivery (COD) and secure UPI/Card payments. Orders over ₹499 qualify for free delivery.",
+    a: "We offer Gorakhpur local delivery with secure online payments. The delivery estimate is shown before payment.",
   },
   {
     q: "What is the shelf life and storage advice?",
@@ -102,7 +102,7 @@ const POLICY_COPY: Record<string, { title: string; body: string }> = {
   },
   shipping: {
     title: "1-Day Delivery & Shipping Policy",
-    body: "We offer 1-day delivery in Gorakhpur & Lucknow after quality check. Orders ₹499+ enjoy FREE 1-day delivery; orders below ₹499 have a flat ₹49 fee.",
+    body: "We currently serve Gorakhpur PIN codes beginning 273. The admin-configured delivery estimate is shown before payment; Porter live quotes are not connected yet.",
   },
   terms: {
     title: "Terms of Service",
@@ -438,8 +438,8 @@ function StorefrontContent() {
       <section className="grid grid-cols-2 gap-3 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-4 text-center shadow-[var(--shadow-sm)] lg:grid-cols-4">
         {[
           { icon: Sparkles, title: "Fresh Dispatch", sub: "Small Daily Batches" },
-          { icon: CheckCircle2, title: "COD Available", sub: "Pay at Your Doorstep" },
-          { icon: Truck, title: "1-Day Delivery", sub: "Gorakhpur & Lucknow" },
+          { icon: CheckCircle2, title: "Online Payments", sub: "UPI, Cards & NetBanking" },
+          { icon: Truck, title: "Local Delivery", sub: "Gorakhpur" },
           { icon: Lock, title: "Secure UPI / Cards", sub: "Encrypted Checkout" },
         ].map((item) => {
           const Icon = item.icon;
@@ -714,14 +714,10 @@ function StorefrontContent() {
       {/* 9. OUR STORY */}
       <section className="rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface-alt)] p-6 shadow-[var(--shadow-sm)] md:p-8">
         <div className="grid items-center gap-6 md:grid-cols-12">
-          <div className="md:col-span-4">
-            <div className="flex aspect-[4/3] items-center justify-center rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] p-4 text-center">
-              <div className="space-y-2">
-                <img src="/buymecart-icon.jpg" alt="BuyMeCart Makers" className="mx-auto h-16 w-16 rounded-2xl object-cover" />
-                <div className="text-xs font-bold text-[var(--text-muted)]">
-                  Made by verified local kitchens in Gorakhpur &amp; Lucknow
-                </div>
-              </div>
+          <div className="flex flex-col items-center justify-center text-center md:col-span-4 space-y-3">
+            <img src="/buymecart-icon.jpg" alt="BuyMeCart Makers" className="mx-auto h-28 w-28 sm:h-32 sm:w-32 rounded-3xl object-cover" />
+            <div className="text-xs font-bold text-[var(--text-muted)]">
+              Made by verified local kitchens in Gorakhpur &amp; Lucknow
             </div>
           </div>
           <div className="space-y-2 md:col-span-8">
@@ -805,7 +801,7 @@ function StorefrontContent() {
             <div className="text-[var(--text-muted)]">Mon–Sat · 9 AM – 8 PM IST</div>
             <div className="text-[var(--text-muted)]">Gorakhpur &amp; Lucknow, UP</div>
             <div className="flex flex-wrap gap-1.5 pt-1">
-              {["UPI", "Cards", "NetBanking", "COD"].map((pm) => (
+              {["UPI", "Cards", "NetBanking"].map((pm) => (
                 <span key={pm} className="rounded bg-[var(--surface-alt)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--brand-secondary)]">
                   {pm}
                 </span>
